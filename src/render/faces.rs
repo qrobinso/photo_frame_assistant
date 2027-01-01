@@ -1,0 +1,91 @@
+//! Bound YuNet inference to a 640px letterboxed thumbnail. Use only confident
+//! boxes for crop framing. Do not persist biometric data.
+use image::RgbImage;
+use std::sync::OnceLock;
+use tract_onnx::prelude::*;
+const SIDE: usize = 640;
+type Model = TypedRunnableModel<TypedModel>;
+static MODEL: OnceLock<Option<Model>> = OnceLock::new();
+fn load() -> TractResult<Model> {
+    let mut file = std::io::Cursor::new(include_bytes!(
+        "../../helpers/models/face_detection_yunet_2023mar.onnx"
+    ));
+    tract_onnx::onnx()
+        .model_for_read(&mut file)?
+        .with_input_fact(0, f32::fact([1, 3, SIDE, SIDE]).into())?
+        .into_optimized()?
+        .into_runnable()
+}
+fn infer(img: &RgbImage) -> Option<(f32, f32)> {
+    let model = MODEL
+        .get_or_init(|| {
+            load()
+                .map_err(|e| eprintln!("Face detector unavailable: {e}"))
+                .ok()
+        })
+        .as_ref()?;
+    let scale = SIDE as f32 / img.width().max(img.height()) as f32;
+    let w = ((img.width() as f32 * scale).round() as u32).clamp(1, SIDE as u32);
+    let h = ((img.height() as f32 * scale).round() as u32).clamp(1, SIDE as u32);
+    let small = image::imageops::thumbnail(img, w, h);
+    let mut input = tract_ndarray::Array4::<f32>::zeros((1, 3, SIDE, SIDE));
+    for (x, y, p) in small.enumerate_pixels() {
+        for c in 0..3 {
+            input[[0, c, y as usize, x as usize]] = p[2 - c] as f32;
+        }
+    }
+    let out = model.run(tvec!(input.into_tensor().into())).ok()?;
+    let mut boxes: Vec<(f32, f32, f32, f32)> = vec![];
+    for (i, stride) in [8usize, 16, 32].into_iter().enumerate() {
+        let cls = out[i].as_slice::<f32>().ok()?;
+        let obj = out[i + 3].as_slice::<f32>().ok()?;
+        let bbox = out[i + 6].as_slice::<f32>().ok()?;
+        for (j, (&a, &b)) in cls.iter().zip(obj).enumerate() {
+            if a * b < 0.81 {
+                continue;
+            }
+            let row = j / (SIDE / stride);
+            let col = j % (SIDE / stride);
+            let factor = stride as f32 / scale;
+            let x = (col as f32 + bbox[4 * j]) * factor;
+            let y = (row as f32 + bbox[4 * j + 1]) * factor;
+            let bw = bbox[4 * j + 2].exp() * factor;
+            let bh = bbox[4 * j + 3].exp() * factor;
+            if x > 0. && y > 0. && x < img.width() as f32 && y < img.height() as f32 {
+                boxes.push((x - bw / 2., y - bh / 2., x + bw / 2., y + bh / 2.));
+            }
+        }
+    }
+    let (x, y, r, b) = boxes
+        .into_iter()
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))?;
+    Some(((x + r) * 0.5, (y + b) * 0.5))
+}
+pub fn crop(img: &RgbImage, cw: u32, ch: u32) -> (u32, u32) {
+    let (dx, dy) = (img.width() - cw, img.height() - ch);
+    if dx + dy >= 16
+        && img.width().min(img.height()) >= 100
+        && let Some((x, y)) = infer(img)
+    {
+        return (
+            ((x - 0.5 * cw as f32).round() as u32).min(dx),
+            ((y - 0.4 * ch as f32).round() as u32).min(dy),
+        );
+    }
+    (dx / 2, dy / 2)
+}
+#[test]
+fn bundled_model_runs() {
+    let model = load().unwrap();
+    let out = model
+        .run(tvec!(
+            tract_ndarray::Array4::<f32>::zeros((1, 3, SIDE, SIDE))
+                .into_tensor()
+                .into()
+        ))
+        .unwrap();
+    assert_eq!(out.len(), 12);
+    assert_eq!(out[0].len(), 6400);
+    assert_eq!(out[6].len(), 25600);
+    assert_eq!(crop(&RgbImage::new(600, 400), 300, 400), (150, 0));
+}

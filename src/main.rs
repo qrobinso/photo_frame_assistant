@@ -19,14 +19,19 @@ struct Cli {
 enum Commands {
     /// Produce a single offline frame body without accessing server state.
     Render(Job),
-    /// Make a new, isolated device trial database from a 0.5 snapshot.
+    /// Create an empty PFA 2.0 database.
+    Init {
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Copy a legacy library.
     Prepare {
         #[arg(long)]
         snapshot: PathBuf,
         #[arg(long)]
         output: PathBuf,
     },
-    /// Run the experimental ordered photo endpoint on loopback only.
+    /// Serve a PFA 2.0 database. Defaults to isolated loopback.
     Serve {
         #[arg(long)]
         db: PathBuf,
@@ -34,6 +39,14 @@ enum Commands {
         uploads: PathBuf,
         #[arg(long, default_value_t = 5050)]
         port: u16,
+        #[arg(long, default_value = "127.0.0.1")]
+        listen: std::net::IpAddr,
+        /// Private configuration directory with the matching plugin key.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Enable network providers, schedules and LAN integration.
+        #[arg(long)]
+        online: bool,
     },
     /// Check a PFA 0.5 snapshot for video and retired network settings.
     Doctor {
@@ -199,12 +212,21 @@ fn doctor(db: &Path, config: Option<&Path>) -> Result<(), Box<dyn Error>> {
 
 fn main() -> ExitCode {
     let (action, result) = match Cli::parse().command {
+        Commands::Init { output } => ("Initialize", pfa::store::playback::init(&output)),
         Commands::Prepare { snapshot, output } => {
             ("Prepare", pfa::store::playback::prepare(&snapshot, &output))
         }
-        Commands::Serve { db, uploads, port } => {
-            ("Server", pfa::server::serve(&db, &uploads, port))
-        }
+        Commands::Serve {
+            db,
+            uploads,
+            port,
+            listen,
+            config,
+            online,
+        } => (
+            "Server",
+            pfa::server::serve(&db, &uploads, port, listen, config.as_deref(), online),
+        ),
         Commands::Render(job) => ("Render", job.run()),
         Commands::Doctor { db, config } => ("Inventory", doctor(&db, config.as_deref())),
     };

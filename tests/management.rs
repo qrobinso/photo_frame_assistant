@@ -1,0 +1,228 @@
+use reqwest::blocking::Client;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader},
+    process::{Child, Command, Stdio},
+};
+
+struct Server(Child, tempfile::TempDir, String);
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn start() -> Server {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("test.db");
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_pfa"))
+            .args(["init", "--output"])
+            .arg(&db)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pfa"))
+        .args(["serve", "--db"])
+        .arg(db)
+        .arg("--uploads")
+        .arg(dir.path())
+        .args(["--port", "0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let url = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap();
+    Server(child, dir, url)
+}
+#[test]
+fn manage_library_and_playlist() {
+    let Server(_, ref dir, ref u) = start();
+    let c = Client::new();
+    let post = |p: &str, v: Value| c.post(format!("{u}{p}")).json(&v).send().unwrap();
+    assert_eq!(
+        post(
+            "/manage_frames",
+            json!({"device_id":"demo","name":"Demo","frame_type":"virtual"})
+        )
+        .status(),
+        200
+    );
+    let r = post("/api/custom-playlists", json!({"name":"Wall"}));
+    assert_eq!(r.status(), 201);
+    let pid = r.json::<Value>().unwrap()["id"].clone();
+    assert!(
+        c.put(format!("{u}/api/frames/demo/playlist"))
+            .json(&json!({"playlist_id":pid}))
+            .send()
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        post("/api/gallery/add", json!({"image":"AAAA"})).status(),
+        415
+    );
+    let mut pic = image::RgbImage::new(40, 50);
+    pic.put_pixel(10, 10, image::Rgb([255, 0, 0]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    pic.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    use base64::Engine;
+    for _ in 0..2 {
+        let photo = post(
+            "/api/gallery/add",
+            json!({"image":base64::engine::general_purpose::STANDARD.encode(bytes.get_ref())}),
+        )
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .unwrap();
+        assert!(
+            dir.path()
+                .join(photo["filename"].as_str().unwrap())
+                .exists()
+        );
+    }
+    let path = format!("/api/custom-playlists/{pid}/entries");
+    let r = post(&path, json!({"photo_ids":[1,2]}))
+        .json::<Value>()
+        .unwrap();
+    assert_eq!(r["added_count"], 2);
+    assert_eq!(
+        post(
+            &format!("{path}/reorder"),
+            json!({"entries":[{"id":1},{"id":1}]})
+        )
+        .status(),
+        400
+    );
+    assert_eq!(
+        post(
+            &format!("{path}/reorder"),
+            json!({"entries":[{"id":2},{"id":1}]})
+        )
+        .status(),
+        200
+    );
+    for p in [
+        "/manage_frames",
+        "/plugins",
+        "/integrations",
+        "/info",
+        "/playlists",
+        "/playlists/1/edit",
+        "/frames/demo/settings",
+        "/frames/demo/playlist",
+        "/upload",
+        "/frame/demo",
+        "/api/frame/demo/status",
+        "/api/frame/demo/next",
+        "/api/frame/demo/prev",
+        "/api/photos",
+        "/frames/demo/preview",
+    ] {
+        let r = c.get(format!("{u}{p}")).send().unwrap();
+        assert_eq!(r.status(), 200, "{p}");
+        assert!(!r.bytes().unwrap().is_empty());
+    }
+    assert_eq!(
+        c.get(format!("{u}/api/network/locations"))
+            .send()
+            .unwrap()
+            .status(),
+        410
+    );
+    assert_eq!(
+        c.delete(format!("{u}/api/photos/1"))
+            .send()
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        c.delete(format!("{u}/api/frames/demo/delete"))
+            .send()
+            .unwrap()
+            .status(),
+        200
+    );
+}
+#[test]
+fn plugin_lifecycle() {
+    let Server(_, ref dir, ref u) = start();
+    let c = Client::new();
+    let base = format!("{u}/api/plugins/instances");
+    let list = c
+        .get(format!("{u}/api/plugins/available"))
+        .send()
+        .unwrap()
+        .json::<Value>()
+        .unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 10);
+    let inst = c
+        .post(&base)
+        .json(&json!({"plugin_id":"clock","name":"Test clock","config":{"timezone":"UTC"}}))
+        .send()
+        .unwrap();
+    assert_eq!(inst.status(), 201);
+    let first = inst.json::<Value>().unwrap();
+    let one = format!("{base}/1");
+    assert_eq!(
+        c.put(&one)
+            .json(&json!({"cron":"60 * * * *"}))
+            .send()
+            .unwrap()
+            .status(),
+        400
+    );
+    assert!(
+        c.post(format!("{one}/run"))
+            .send()
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let mut done = false;
+    for _ in 0..100 {
+        let v = c.get(&one).send().unwrap().json::<Value>().unwrap();
+        if v["last_run_ok"] == true {
+            assert_eq!(v["photo_id"], first["photo_id"]);
+            done = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(done);
+    let data =
+        json!({"plugin_id":"nasa_apod","name":"Test","config":{"api_key":"private-marker-107"}});
+    let r = c.post(&base).json(&data).send().unwrap();
+    assert_eq!(r.status(), 201);
+    assert_eq!(r.json::<Value>().unwrap()["config"]["api_key"], "__set__");
+    let conn = rusqlite::Connection::open(dir.path().join("test.db")).unwrap();
+    let stored = || {
+        conn.query_row("SELECT config FROM plugin_instance WHERE id=2", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    let old = stored();
+    assert!(old.contains("fernet:") && !old.contains("private-marker"));
+    assert_eq!(
+        c.put(format!("{base}/2"))
+            .json(&json!({"config":{"api_key":"__set__"}}))
+            .send()
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(old, stored());
+    assert_eq!(c.delete(&one).send().unwrap().status(), 200);
+    assert_eq!(
+        c.get(format!("{u}/api/photos/1")).send().unwrap().status(),
+        404
+    );
+}

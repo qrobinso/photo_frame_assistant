@@ -139,7 +139,12 @@ fn real_http_replays_without_skips_and_keeps_two_cursors_independent() {
     assert_eq!(events(), 2);
     drop(server);
     let server = Server::start(dir);
-    server.image("001", "epaper", 7);
+    assert!(
+        server
+            .image("001", "epaper", 7)
+            .0
+            .contains("x-pfa-cache: hit")
+    );
     assert_eq!(events(), 2);
     db.execute(
         "UPDATE pfa_playback SET offered_ms=0 WHERE frame_id='001'",
@@ -366,4 +371,69 @@ fn device_wake_reuses_registration_and_diagnostics_never_advance() {
             .1
             .starts_with(&[255, 216])
     );
+}
+
+#[test]
+fn validated_profile_preview_resend_and_shuffle() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fixture(dir);
+    let db = Connection::open(dir.join("trial.db")).unwrap();
+    db.execute_batch("UPDATE photo_frame SET shuffle_enabled=1 WHERE id='001';UPDATE photo SET filename='red.png' WHERE id=8").unwrap();
+    let server = Server::start(dir);
+    let options = r##"{"revision":0,"type":"epaper","tokens":true,"palette":"#101010,#c5c5c5,#bbbb11,#9e1111,#112299,#227733","dither":"nearest"}"##;
+    let save = "/api/frames/001/render-settings";
+    assert!(server.send("PUT", save, options).0.contains("200"));
+    assert!(server.send("PUT", save, options).0.contains("409"));
+    let (_, preview) = server.send(
+        "POST",
+        "/api/frames/001/render-preview",
+        r#"{"photo_id":7,"type":"epaper"}"#,
+    );
+    assert_eq!(
+        image::load_from_memory(&preview)
+            .unwrap()
+            .to_rgb8()
+            .get_pixel(0, 0)
+            .0,
+        [158, 17, 17]
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM pfa_playback", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let url = "/api/next_photo?device_id=001&type=epaper";
+    let token = || {
+        server
+            .request("GET", url)
+            .0
+            .lines()
+            .find(|s| s.starts_with("x-photo-id: r2-"))
+            .unwrap()
+            .to_owned()
+    };
+    let old = token();
+    assert_eq!(token(), old);
+    assert!(
+        server
+            .send("POST", "/api/frames/001/resend", "{}")
+            .0
+            .contains("202")
+    );
+    assert_ne!(token(), old);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..3 {
+        token();
+        seen.insert(
+            db.query_row("SELECT entry_id FROM pfa_playback", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap(),
+        );
+        db.execute("UPDATE pfa_playback SET offered_ms=0", [])
+            .unwrap();
+    }
+    assert_eq!(seen.len(), 3);
 }

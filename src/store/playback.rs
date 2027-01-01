@@ -46,11 +46,18 @@ pub fn open_trial(path: &Path) -> Result<Connection, Box<dyn Error>> {
     }
     db.busy_timeout(Duration::from_millis(250))?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS pfa_format(frame_id TEXT PRIMARY KEY REFERENCES photo_frame(id) ON DELETE CASCADE,kind TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS pfa_settings(frame_id TEXT PRIMARY KEY REFERENCES photo_frame(id) ON DELETE CASCADE, config TEXT NOT NULL DEFAULT '{}',revision INTEGER NOT NULL DEFAULT 0,counter INTEGER NOT NULL DEFAULT 0,pending INTEGER);
+    CREATE TABLE IF NOT EXISTS pfa_shuffle(frame_id TEXT REFERENCES photo_frame(id) ON DELETE CASCADE,entry_id INTEGER,position INTEGER,PRIMARY KEY(frame_id,position));
+    CREATE TABLE IF NOT EXISTS pfa_history(id INTEGER PRIMARY KEY,frame_id TEXT REFERENCES photo_frame(id) ON DELETE CASCADE,entry_id INTEGER);
+    CREATE INDEX IF NOT EXISTS pfa_history_frame ON pfa_history(frame_id,id);
+    CREATE VIEW IF NOT EXISTS pfa_stills AS SELECT * FROM photo WHERE lower(trim(coalesce(media_type,'photo')))!='video' AND lower(substr(filename,-4)) NOT IN ('.mov','.mp4');")?;
     Ok(db)
 }
 
 #[derive(Default)]
 pub struct Frame {
+    pub id: String,
     pub landscape: bool,
     pub resolution: Option<String>,
     pub capabilities: Option<String>,
@@ -71,6 +78,7 @@ pub fn frame(db: &Connection, id: &str) -> rusqlite::Result<Frame> {
     Ok(db
         .query_row(FRAME, [id], |r| {
             Ok(Frame {
+                id: id.to_owned(),
                 landscape: r.get::<_, Option<String>>(0)?.as_deref() == Some("landscape"),
                 resolution: r.get(1)?,
                 capabilities: r.get(2)?,
@@ -111,6 +119,67 @@ impl Frame {
         let retry = self
             .last_offer
             .is_some_and(|ms| (0..15_000).contains(&now.saturating_sub(ms)));
+        let pending = db
+            .query_row(
+                "SELECT pending FROM pfa_settings WHERE frame_id=?1",
+                [&self.id],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten();
+        let by_id = |entry: i64, replay: bool| {
+            db.query_row("SELECT p.id,p.filename,CASE WHEN ?3 THEN p.landscape_version ELSE p.portrait_version END
+            FROM playlist_entry e JOIN pfa_stills p ON p.id=e.photo_id WHERE e.playlist_id=?1 AND e.id=?2",params![playlist,entry,self.landscape],|r|Ok(Selection{entry,photo:r.get(0)?,filename:r.get(1)?,variant:r.get(2)?,replay})).optional()
+        };
+        if let Some(entry) = pending
+            && let Some(target) = by_id(entry, false)?
+        {
+            return Ok(Some(target));
+        }
+        if self.shuffle {
+            if retry
+                && let Some((_, entry)) = self.anchor
+                && let Some(current) = by_id(entry, true)?
+            {
+                return Ok(Some(current));
+            }
+            let first = || {
+                db.query_row("SELECT s.entry_id FROM pfa_shuffle s JOIN playlist_entry e ON e.id=s.entry_id JOIN pfa_stills p ON p.id=e.photo_id WHERE s.frame_id=?1 AND e.playlist_id=?2 ORDER BY s.position LIMIT 1",params![self.id,playlist],|r|r.get::<_,i64>(0)).optional()
+            };
+            if first()?.is_none() {
+                use rand::seq::SliceRandom;
+                let mut ids=db.prepare("SELECT e.id,p.id FROM playlist_entry e JOIN pfa_stills p ON p.id=e.photo_id WHERE e.playlist_id=?1 ORDER BY e.id")?.query_map([playlist],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
+                if ids.is_empty() {
+                    return Ok(None);
+                }
+                ids.shuffle(&mut rand::rng());
+                if let Some((_, old)) = self.anchor
+                    && let Some(&(_, previous)) = ids.iter().find(|x| x.0 == old)
+                    && ids[0].1 == previous
+                    && let Some(index) = ids.iter().position(|x| x.1 != previous)
+                {
+                    ids.swap(0, index);
+                }
+                let savepoint = db
+                    .is_autocommit()
+                    .then(|| db.unchecked_transaction())
+                    .transpose()?;
+                db.execute("DELETE FROM pfa_shuffle WHERE frame_id=?1", [&self.id])?;
+                {
+                    let mut stmt = db.prepare("INSERT INTO pfa_shuffle VALUES(?1,?2,?3)")?;
+                    for (pos, (entry, _)) in ids.iter().enumerate() {
+                        stmt.execute(params![self.id, entry, pos as i64])?;
+                    }
+                }
+                if let Some(tx) = savepoint {
+                    tx.commit()?;
+                }
+            }
+            return match first()? {
+                Some(entry) => by_id(entry, false),
+                None => Ok(None),
+            };
+        }
         let mut query = db.prepare_cached(SELECT)?;
         let mut seek = |anchor: Option<(i64, i64)>| {
             let (order, id) = anchor.unwrap_or((i64::MIN, i64::MIN));
@@ -169,9 +238,33 @@ pub fn offer(
             VALUES(?1,?2,?3,?4) ON CONFLICT(frame_id) DO UPDATE SET
             playlist_id=excluded.playlist_id,entry_id=excluded.entry_id,offered_ms=excluded.offered_ms",
             params![id,playlist,selection.entry,ms])?;
+        tx.execute(
+            "DELETE FROM pfa_shuffle WHERE frame_id=?1 AND entry_id=?2",
+            params![id, selection.entry],
+        )?;
+        tx.execute(
+            "UPDATE pfa_settings SET pending=NULL WHERE frame_id=?1 AND pending IS NOT NULL",
+            [id],
+        )?;
+        tx.execute(
+            "INSERT INTO pfa_history(frame_id,entry_id) VALUES(?1,?2)",
+            params![id, selection.entry],
+        )?;
+        tx.execute("DELETE FROM pfa_history WHERE frame_id=?1 AND id <= (SELECT id FROM pfa_history WHERE frame_id=?1 ORDER BY id DESC LIMIT 1 OFFSET 32)",[id])?;
         tx.execute(UPDATE, params![selection.photo, ms, id])?;
         tx.execute(EVENT, params![id, ms, selection.photo])?;
     }
     tx.commit()?;
     Ok(true)
+}
+
+pub fn init(output: &Path) -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::NamedTempFile::new_in(output.parent().unwrap_or(Path::new(".")))?;
+    {
+        let db = Connection::open(temp.path())?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch(SCHEMA)?;
+    }
+    temp.persist_noclobber(output)?;
+    Ok(())
 }

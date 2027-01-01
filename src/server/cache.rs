@@ -1,5 +1,5 @@
 use super::DeliveryError;
-use crate::render::{self, Layout, MAX_BYTES, Output, Panel, Profile};
+use crate::render::{self, Layout, MAX_BYTES, Output, Panel, Profile, Settings};
 use axum::body::Bytes;
 use std::{
     collections::VecDeque,
@@ -20,7 +20,7 @@ pub enum Format {
 }
 
 impl Format {
-    fn output(self) -> Output {
+    pub fn output(self) -> Output {
         match self {
             Self::Packed(panel, landscape) => Output::Packed {
                 panel,
@@ -62,16 +62,26 @@ impl Stamp {
 
 #[derive(Default)]
 pub struct Cache {
-    entries: VecDeque<(Option<Stamp>, Format, Bytes)>,
+    disk: Option<super::disk::Disk>,
+    entries: VecDeque<(Option<Stamp>, Format, Settings, Bytes)>,
     size: usize,
 }
 
 impl Cache {
+    pub fn new(path: &Path) -> Self {
+        Self {
+            disk: super::disk::Disk::open(path)
+                .map_err(|e| eprintln!("Disk cache disabled: {e}"))
+                .ok(),
+            ..Default::default()
+        }
+    }
     pub fn get(
         &mut self,
         root: &Path,
         source: Option<&str>,
         format: Format,
+        settings: &Settings,
     ) -> Result<(Bytes, bool), DeliveryError> {
         // This trial uses a read-only, flat upload directory. Never follow
         // legacy filenames outside it or open special files.
@@ -89,10 +99,10 @@ impl Cache {
         if let Some(i) = self
             .entries
             .iter()
-            .position(|(s, f, _)| *s == stamp && *f == format)
+            .position(|(s, f, opts, _)| *s == stamp && *f == format && opts == settings)
         {
             let entry = self.entries.remove(i).unwrap();
-            let bytes = entry.2.clone();
+            let bytes = entry.3.clone();
             self.entries.push_front(entry);
             return Ok((bytes, true));
         }
@@ -113,15 +123,58 @@ impl Cache {
         } else {
             WELCOME
         };
-        let artifact = render::render(data, format.output(), Layout::Fill)?;
-        let bytes = Bytes::from(artifact.into_bytes());
+        let mask = if let Some(name) = source
+            && matches!(format, Format::Packed(..))
+            && (name.ends_with("_l.jpg") || name.ends_with("_p.jpg"))
+        {
+            let path = root.join(format!("{name}.mask.png"));
+            if path.is_file() && !path.is_symlink() && path.metadata()?.len() <= MAX_BYTES as u64 {
+                let bytes = fs::read(path)?;
+                let decoded = render::decode(&bytes)?;
+                Some(image::DynamicImage::ImageRgb8(decoded).into_luma8())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let key = self
+            .disk
+            .as_ref()
+            .map(|_| super::disk::key(data, format, settings, mask.as_ref()));
+        let stored = self
+            .disk
+            .as_ref()
+            .and_then(|disk| disk.load(key.as_deref()?));
+        let hit = stored.is_some();
+        let bytes = if let Some(stored) = stored {
+            Bytes::from(stored)
+        } else {
+            let artifact = render::render_masked(
+                data,
+                format.output(),
+                if settings.fit {
+                    Layout::Fit
+                } else {
+                    Layout::Fill
+                },
+                settings,
+                mask,
+            )?;
+            let bytes = Bytes::from(artifact.into_bytes());
+            if let (Some(key), Some(disk)) = (key, &self.disk) {
+                let _ = disk.save(&key, &bytes);
+            }
+            bytes
+        };
         if bytes.len() <= BUDGET {
             while self.size + bytes.len() > BUDGET || self.entries.len() >= 128 {
-                self.size -= self.entries.pop_back().unwrap().2.len();
+                self.size -= self.entries.pop_back().unwrap().3.len();
             }
             self.size += bytes.len();
-            self.entries.push_front((stamp, format, bytes.clone()));
+            self.entries
+                .push_front((stamp, format, settings.clone(), bytes.clone()));
         }
-        Ok((bytes, false))
+        Ok((bytes, hit))
     }
 }

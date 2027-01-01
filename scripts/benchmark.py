@@ -125,7 +125,7 @@ def main():
         parser.error("output already exists")
     if sys.platform not in ("linux", "darwin"):
         parser.error("requires Linux or macOS for per-worker memory reporting")
-    subprocess.run(["cargo", "build", "--locked", "--release", "--example", "render_bench"],
+    subprocess.run(["cargo", "build", "--locked", "--release", *(["--all-features"] if os.getenv("PFA_FULL_BUILD") else []), "--example", "render_bench"],
                    cwd=ROOT, check=True)
     binary = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "release/examples/render_bench"
     report = {

@@ -1,4 +1,4 @@
-use super::{PANEL_SIZE, RenderError};
+use super::{Dither, PANEL_SIZE, RenderError, Settings};
 use image::{Rgb, RgbImage};
 use palette::{FromColor, Lab, Srgb, convert::FromColorUnclamped};
 use std::str::FromStr;
@@ -146,7 +146,23 @@ impl Panel {
         }
     }
 
-    pub(super) fn encode(self, image: &RgbImage, profile: Profile, dither: bool) -> Vec<u8> {
+    pub(super) fn encode(
+        self,
+        image: &RgbImage,
+        profile: Profile,
+        dither: bool,
+        settings: &Settings,
+        mask: Option<&image::GrayImage>,
+    ) -> Vec<u8> {
+        if mask.is_some()
+            || settings.lab
+            || settings.serpentine
+            || settings.strength != 100
+            || matches!(settings.dither, Dither::Bayer | Dither::Atkinson)
+        {
+            return self.advanced(image, profile, settings, mask);
+        }
+        let dither = dither && settings.dither != Dither::Nearest;
         if profile.lightness.is_none() {
             self.pack::<false>(image, profile, dither)
         } else {
@@ -236,6 +252,83 @@ impl Panel {
     }
 }
 
+impl Panel {
+    fn advanced(
+        self,
+        image: &RgbImage,
+        profile: Profile,
+        settings: &Settings,
+        mask: Option<&image::GrayImage>,
+    ) -> Vec<u8> {
+        let w = image.width() as usize;
+        let mut errors = vec![[0f32; 3]; 3 * (w + 4)];
+        let mut body = vec![0; w * image.height() as usize / 2];
+        let colors = profile.inks.map(|c| c.map(f32::from));
+        let convert = |[r, g, b]: Color| {
+            let v: Lab = Lab::from_color(Srgb::new(r / 255., g / 255., b / 255.));
+            [v.l, v.a, v.b]
+        };
+        let labs = colors.map(convert);
+        let codes = self.codes();
+        let idx = |x: i32, y: usize| y % 3 * (w + 4) + (x + 2) as usize;
+        let strength = settings.strength as f32 / 100.;
+        for y in 0..image.height() as usize {
+            let reverse = settings.serpentine && y % 2 == 1;
+            let step = if reverse { -1 } else { 1 };
+            for k in 0..w {
+                let x = if reverse { w - 1 - k } else { k };
+                let mut rgb = profile.map(image.get_pixel(x as u32, y as u32).0);
+                let at = idx(x as i32, y);
+                let protected = mask.is_some_and(|m| m.get_pixel(x as u32, y as u32)[0] > 0);
+                let threshold = if settings.dither == Dither::Bayer {
+                    let mut n = 0;
+                    for shift in 0..3 {
+                        n = n * 4 + [[0, 2], [3, 1]][(y >> shift) & 1][(x >> shift) & 1];
+                    }
+                    (n as f32 - 31.5) * 4. * strength
+                } else {
+                    0.
+                };
+                for (c, e) in rgb.iter_mut().zip(errors[at]) {
+                    if !protected {
+                        *c = (*c + e + threshold).clamp(0., 255.);
+                    }
+                }
+                errors[at] = [0.; 3];
+                let i = if settings.lab {
+                    nearest(convert(rgb), &labs)
+                } else {
+                    nearest(rgb, &colors)
+                };
+                body[(y * w + x) / 2] |= codes[i] << if x % 2 == 0 { 4 } else { 0 };
+                if protected {
+                    continue;
+                }
+                let mut spread = |dx, dy, weight: f32| {
+                    let slot = idx(x as i32 + dx * step, y + dy);
+                    for (channel, err) in errors[slot].iter_mut().enumerate() {
+                        *err += (rgb[channel] - colors[i][channel]) * weight * strength;
+                    }
+                };
+                match settings.dither {
+                    Dither::FloydSteinberg => {
+                        spread(1, 0, 7. / 16.);
+                        spread(-1, 1, 3. / 16.);
+                        spread(0, 1, 5. / 16.);
+                        spread(1, 1, 1. / 16.);
+                    }
+                    Dither::Atkinson => {
+                        for (dx, dy) in [(1, 0), (2, 0), (-1, 1), (0, 1), (1, 1), (0, 2)] {
+                            spread(dx, dy, 0.125);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        body
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +346,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn glyph_pixels_are_not_dithered() {
+        let img = image::RgbImage::from_pixel(24, 12, image::Rgb([110; 3]));
+        let mask = image::GrayImage::from_pixel(24, 12, image::Luma([255]));
+        let settings = Settings {
+            dither: Dither::Bayer,
+            ..Default::default()
+        };
+        let out = Panel::Seeed.advanced(&img, Profile::default(), &settings, Some(&mask));
+        assert!(out.iter().all(|v| *v == out[0]));
+        let plain = Panel::Seeed.advanced(&img, Profile::default(), &settings, None);
+        assert_ne!(out, plain);
     }
 }

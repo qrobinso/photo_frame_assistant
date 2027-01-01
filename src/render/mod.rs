@@ -1,6 +1,11 @@
 //! Render without database, network or filesystem dependencies.
+mod color;
+#[cfg(feature = "tract-onnx")]
+mod faces;
 mod ink;
+mod options;
 pub use ink::{Panel, Profile};
+pub use options::{Dither, Settings};
 
 use fast_image_resize::{
     PixelType, ResizeOptions, Resizer,
@@ -13,13 +18,17 @@ use sha2::{Digest, Sha256};
 use std::io::Cursor;
 use thiserror::Error;
 
-pub const RENDERER_VERSION: u32 = 2;
+pub const RENDERER_VERSION: u32 = 3;
 pub const MAX_BYTES: usize = 10 * 1024 * 1024;
 const MAX_PIXELS: u64 = 48_000_000;
 const PANEL_SIZE: (u32, u32) = (1200, 1600);
 
 #[derive(Debug, Error)]
 pub enum RenderError {
+    #[error("invalid or unsupported source color profile")]
+    Color,
+    #[error("unsupported HEIF or AVIF container")]
+    Container,
     #[error("input exceeds 10 MiB")]
     TooLarge,
     #[error("invalid or excessive dimensions (maximum 48 MP, 16384 per side)")]
@@ -77,20 +86,25 @@ impl Artifact {
         let Output::Packed { panel, .. } = self.output else {
             return None;
         };
-        let format = match panel {
-            Panel::Waveshare => 1,
-            Panel::Seeed => 2,
-        };
-        let digest = Sha256::new()
-            .chain_update(b"pfa2")
-            .chain_update([format])
-            .chain_update(self.hash)
-            .chain_update(counter.to_be_bytes())
-            .finalize();
-        let prefix = u128::from_be_bytes(digest[..16].try_into().unwrap()) >> 32;
-        Some(format!("r2-{prefix:024x}"))
+        Some(token(panel, self.hash, counter))
     }
+}
+pub fn token(panel: Panel, hash: [u8; 32], counter: u64) -> String {
+    let format = match panel {
+        Panel::Waveshare => 1,
+        Panel::Seeed => 2,
+    };
+    let digest = Sha256::new()
+        .chain_update(b"pfa2")
+        .chain_update([format])
+        .chain_update(hash)
+        .chain_update(counter.to_be_bytes())
+        .finalize();
+    let prefix = u128::from_be_bytes(digest[..16].try_into().unwrap()) >> 32;
+    format!("r2-{prefix:024x}")
+}
 
+impl Artifact {
     /// Decode the actual wire payload, then return to the viewer's orientation.
     pub fn preview(&self) -> Result<RgbImage, RenderError> {
         let (w, h) = self.size;
@@ -133,28 +147,35 @@ fn check_size((w, h): (u32, u32)) -> Result<(), RenderError> {
     Ok(())
 }
 
-fn decode(data: &[u8]) -> Result<RgbImage, RenderError> {
+pub(crate) fn decode(data: &[u8]) -> Result<RgbImage, RenderError> {
     if data.len() > MAX_BYTES {
         return Err(RenderError::TooLarge);
+    }
+    #[cfg(feature = "libheif-rs")]
+    if data.get(4..8) == Some(b"ftyp")
+        && matches!(data.get(8..12), Some(b"heic" | b"heix" | b"mif1" | b"avif"))
+    {
+        return color::heif(data);
     }
     let reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
     let mut decoder = reader.into_decoder()?;
     check_size(decoder.dimensions())?;
+    let icc = decoder
+        .icc_profile()?
+        .as_deref()
+        .map(color::profile)
+        .transpose()?;
     let orientation = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
-    if !image.color().has_alpha() {
-        return Ok(image.into_rgb8());
-    }
-    // Composite transparency over white before resampling.
-    let rgba = image.into_rgba8();
-    Ok(RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
-        let [r, g, b, a] = rgba.get_pixel(x, y).0;
-        Rgb([r, g, b].map(|v| 255 - (((255 - v) as u16 * a as u16 + 127) / 255) as u8))
-    }))
+    color::normalize(image, icc)
 }
 
-fn compose(image: RgbImage, (w, h): (u32, u32), layout: Layout) -> Result<RgbImage, RenderError> {
+pub(crate) fn compose(
+    image: RgbImage,
+    (w, h): (u32, u32),
+    layout: Layout,
+) -> Result<RgbImage, RenderError> {
     let (iw, ih) = image.dimensions();
     if (iw, ih) == (w, h) {
         return Ok(image);
@@ -178,12 +199,11 @@ fn compose(image: RgbImage, (w, h): (u32, u32), layout: Layout) -> Result<RgbIma
             } else {
                 (iw, (iw * h / w).max(1))
             };
-            let options = ResizeOptions::new().crop(
-                ((iw - cw) / 2).into(),
-                ((ih - ch) / 2).into(),
-                cw.into(),
-                ch.into(),
-            );
+            #[cfg(feature = "tract-onnx")]
+            let (x, y) = faces::crop(&image, cw, ch);
+            #[cfg(not(feature = "tract-onnx"))]
+            let (x, y) = ((iw - cw) / 2, (ih - ch) / 2);
+            let options = ResizeOptions::new().crop(x.into(), y.into(), cw.into(), ch.into());
             resize(w, h, options)
         }
         Layout::Fit => {
@@ -206,6 +226,31 @@ fn compose(image: RgbImage, (w, h): (u32, u32), layout: Layout) -> Result<RgbIma
 }
 
 pub fn render(data: &[u8], output: Output, layout: Layout) -> Result<Artifact, RenderError> {
+    render_with(data, output, layout, &Settings::default())
+}
+pub fn render_with(
+    data: &[u8],
+    output: Output,
+    layout: Layout,
+    settings: &Settings,
+) -> Result<Artifact, RenderError> {
+    render_masked(data, output, layout, settings, None)
+}
+pub(crate) fn render_masked(
+    data: &[u8],
+    mut output: Output,
+    layout: Layout,
+    settings: &Settings,
+    mask: Option<image::GrayImage>,
+) -> Result<Artifact, RenderError> {
+    settings.validate()?;
+    if let Output::Packed {
+        ref mut profile, ..
+    } = output
+        && let Some(ref p) = settings.palette
+    {
+        *profile = p.parse()?;
+    }
     let source = decode(data)?;
     let size = match output {
         Output::Packed {
@@ -216,7 +261,7 @@ pub fn render(data: &[u8], output: Output, layout: Layout) -> Result<Artifact, R
         Output::Jpeg(size) => size.unwrap_or(source.dimensions()),
     };
     check_size(size)?;
-    let image = compose(source, size, layout)?;
+    let image = settings.layout(source, size, layout)?;
     let body = match output {
         Output::Packed {
             panel,
@@ -229,7 +274,23 @@ pub fn render(data: &[u8], output: Output, layout: Layout) -> Result<Artifact, R
             } else {
                 image
             };
-            panel.encode(&native, profile, dither)
+            let mask = mask.map(|m| {
+                let pad = settings.padding.min((size.0.min(size.1) - 1) / 2);
+                let mut canvas = image::GrayImage::new(size.0, size.1);
+                let scaled = imageops::resize(
+                    &m,
+                    size.0 - 2 * pad,
+                    size.1 - 2 * pad,
+                    imageops::FilterType::Nearest,
+                );
+                imageops::replace(&mut canvas, &scaled, pad.into(), pad.into());
+                if landscape {
+                    imageops::rotate270(&canvas)
+                } else {
+                    canvas
+                }
+            });
+            panel.encode(&native, profile, dither, settings, mask.as_ref())
         }
         Output::Rgb565(..) => image
             .pixels()

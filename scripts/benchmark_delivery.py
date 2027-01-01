@@ -123,7 +123,7 @@ def main():
     args = parser.parse_args()
     if args.runs < 1 or (args.output and args.output.exists()):
         parser.error("choose a positive run count and a new output path")
-    subprocess.run(["cargo", "build", "--locked", "--release", "--bin", "pfa"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "--locked", "--release", *(["--all-features"] if os.getenv("PFA_FULL_BUILD") else []), "--bin", "pfa"], cwd=ROOT, check=True)
     binary = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "release/pfa"
     results = []
     for size in ([10000] if args.four_frames else [1, 100, 1000, 10000]):

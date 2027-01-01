@@ -157,7 +157,7 @@ pub fn settings(db: &mut Connection, id: &str) -> Result<Response, DeliveryError
                 "sleep_interval":sleep,"sleep_reason":reason,"next_sync":null,
                 "orientation":r.get::<_,Option<String>>(4)?,"shuffle_enabled":r.get::<_,bool>(5)?,
                 "current_photo_id":r.get::<_,Option<i64>>(6)?,"deep_sleep_enabled":enabled,
-                "deep_sleep_start":start,"deep_sleep_end":end,"timezone":"UTC",
+                "deep_sleep_start":start,"deep_sleep_end":end,"timezone":super::web::system::timezone().name(),
                 "server_time":r.get::<_,String>(10)?,
                 "image_settings":{"contrast_factor":r.get::<_,f64>(7)?,"saturation":r.get::<_,i64>(8)?,"blue_adjustment":r.get::<_,i64>(9)?}
             })))
