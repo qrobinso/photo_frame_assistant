@@ -140,7 +140,16 @@ impl Worker {
             } else {
                 None
             };
+            let tx = self.db.unchecked_transaction()?;
+            if Recipe::load(&tx, id)?.revision != recipe.revision {
+                return Ok(StatusCode::CONFLICT.into_response());
+            }
             self.db.execute("INSERT INTO pfa_settings(frame_id,config,revision,pending) VALUES(?1,?2,1,?3) ON CONFLICT(frame_id) DO UPDATE SET config=excluded.config,revision=revision+1,pending=coalesce(excluded.pending,pending)",params![id,recipe.config.to_string(),pending])?;
+            tx.execute(
+                "INSERT INTO pfa_profiles(frame_id,revision,config) VALUES(?,?,?)",
+                params![id, recipe.revision + 1, recipe.config.to_string()],
+            )?;
+            tx.commit()?;
             return Ok(Json(json!({"revision":recipe.revision+1})).into_response());
         }
         let Some(photo) = target else {

@@ -200,6 +200,9 @@ pub fn command(db: &Connection, key: &str, action: &str, d: &Value) -> Result<()
                 params![id(&f["playlist_id"])?, id(&d["photo_id"])?],
             )?;
             db.execute("INSERT INTO pfa_settings(frame_id,pending) VALUES(?,?) ON CONFLICT(frame_id) DO UPDATE SET pending=excluded.pending",params![key,id(&target["id"])?])?;
+            if f["frame_type"] == "virtual" {
+                let _ = navigate(db, &f, "next")?;
+            }
         }
         "sleep" => {
             let n = number(d, "sleep_interval", 5.)?;

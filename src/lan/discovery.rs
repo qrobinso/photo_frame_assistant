@@ -294,6 +294,8 @@ impl Discovery {
                     checked = Instant::now();
                     let ips = addresses(&overrides, interfaces);
                     if ips.is_empty() {
+                        drop(ad.take());
+                        *shared.lock().unwrap() = State::default();
                         continue;
                     }
                     if let Some(current) = &mut ad

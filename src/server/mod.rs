@@ -508,3 +508,18 @@ fn background(path: &Path, queue: mpsc::Sender<Job>) -> Result<(), Box<dyn Error
         })?;
     Ok(())
 }
+
+/// Preview the next three scheduler instants. A finite horizon also bounds
+/// work on impossible dates such as February 31.
+pub fn next_runs(cron: &str, zone: chrono_tz::Tz) -> Option<Vec<String>> {
+    let schedule = web::schedule::Schedule::parse(cron)?;
+    let start = chrono::Utc::now().timestamp() / 60;
+    Some(
+        (1..=366 * 24 * 60 * 4)
+            .filter_map(|m| chrono::DateTime::from_timestamp((start + m) * 60, 0))
+            .filter(|t| schedule.matches(*t, zone))
+            .take(3)
+            .map(|d| d.with_timezone(&zone).to_rfc3339())
+            .collect(),
+    )
+}

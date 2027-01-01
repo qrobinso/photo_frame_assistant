@@ -210,7 +210,20 @@ pub fn show(db: &Connection, root: &Path, path: &[&str], d: &Value) -> Result<Re
     let view = match path {
         ["manage_frames" | "integrations" | "plugins"] => path[0],
         ["info"] => {
-            let stats = one(db, "SELECT count(*) total FROM pfa_stills", [])?;
+            let mut stats = one(
+                db,
+                "SELECT count(*) total, count(f.bytes) known, coalesce(sum(f.bytes),0) bytes FROM pfa_stills p LEFT JOIN pfa_files f ON f.filename=p.filename",
+                [],
+            )?;
+            let bytes = stats["bytes"].as_f64().unwrap_or_default();
+            let n = stats["total"].as_f64().unwrap_or_default();
+            if stats["known"] == stats["total"] {
+                stats["total_size"] = json!(format!("{:.1} MiB", bytes / 1048576.));
+                stats["avg_size"] = json!(format!("{:.1} KiB", bytes / n.max(1.) / 1024.));
+            } else {
+                stats["total_size"] = json!("Pending");
+                stats["avg_size"] = json!("Pending");
+            }
             ctx["photos"] = stats;
             ctx["system"] = json!({"python_version":env!("CARGO_PKG_VERSION"),"uptime":"—","memory_usage":0,"cpu_usage":0});
             system::info(&mut ctx, root);

@@ -4,7 +4,7 @@ mod frames;
 mod host;
 mod library;
 mod pages;
-mod schedule;
+pub(super) mod schedule;
 pub(super) mod system;
 use super::{Cache, DeliveryError, Worker, playback};
 use axum::{
@@ -66,7 +66,7 @@ fn name(v: &Value) -> Result<&str> {
 }
 fn rows(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Value>> {
     let mut s = db.prepare_cached(sql)?;
-    let names: Vec<String> = s.column_names().into_iter().map(String::from).collect();
+    let names: Vec<String> = s.column_names().map(String::from).collect();
     let data = s
         .query_map(args, |r| {
             let mut row = json!({});

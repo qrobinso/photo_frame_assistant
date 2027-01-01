@@ -60,4 +60,14 @@ fn offline_routes_do_not_enable_networks_or_reveal_credentials() {
     assert_eq!(saved["device_name"], "Fixture");
     assert!(!config.join(".server_id").exists());
     shutdown();
+    let invalid = r#"{"enabled":true,"broker":""}"#;
+    let file = config.join("mqtt_config.json");
+    fs::write(&file, invalid).unwrap();
+    start(&config.join("unused"), config, 5010, false).unwrap();
+    assert_eq!(
+        api("GET", "/integrations", &json!({})).1["mqtt_status"],
+        "Invalid MQTT configuration"
+    );
+    assert_eq!(fs::read_to_string(file).unwrap(), invalid);
+    shutdown();
 }

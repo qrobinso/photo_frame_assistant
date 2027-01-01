@@ -40,7 +40,12 @@ pub fn normalize(
         let mut line = vec![0; w as usize * 4];
         for row in rgba.chunks_exact_mut(w as usize * 4) {
             if layout == Layout::GrayAlpha {
-                for (p, luma) in row.chunks_exact(4).zip(line.chunks_exact_mut(2)) {
+                for (p, luma) in row
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(line.as_chunks_mut::<2>().0.iter_mut())
+                {
                     luma.copy_from_slice(&[p[0], p[3]]);
                 }
             } else {

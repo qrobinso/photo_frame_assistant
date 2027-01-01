@@ -148,6 +148,35 @@ fn home_assistant_commands_and_snapshots_preserve_shared_albums() {
     send("apply_playlist/set", "--None--").unwrap();
     assert_eq!(playback::frame(&db, "001").unwrap().playlist, None);
     assert_eq!(playback::frame(&db, "002").unwrap().playlist, Some(1));
+    send("apply_playlist/set", "Trip [1]").unwrap();
+    db.execute(
+        "UPDATE photo_frame SET frame_type='virtual' WHERE id='001'",
+        [],
+    )
+    .unwrap();
+    send("next_up/set", "b.png").unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT current_photo_id FROM photo_frame WHERE id='001'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        5
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM pfa_history WHERE frame_id='001'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    send("apply_playlist/set", "--None--").unwrap();
+    let private = playback::frame(&db, "001").unwrap().playlist.unwrap();
+    assert_ne!(private, 1);
+    assert_eq!(playback::frame(&db, "002").unwrap().playlist, Some(1));
 }
 
 #[test]

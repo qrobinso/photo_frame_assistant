@@ -1,0 +1,27 @@
+# PFA 2.0 development checkpoint · 1 January 2027
+
+Paused by request on the local branch `pfa-2-rust`. This is a development build. Production, the ESP32 sketches and the 0.5 service are unchanged. The UX redesign remains deferred. Keep trial databases, configuration and uploads separate from 0.5. The earlier development guide describes an older milestone.
+
+## Local evidence
+
+- All ten native plugin generators have offline fixtures. Plugin lifecycle, masking, HEIF decoding, per-frame color management, resend, shuffle, shared playback, LAN command handling, corrupt cache rejection and restart reuse have targeted checks.
+- The last migration run passed 13 tests covering the device server, doctor and recovery. The earlier full run had a doctor regression that was fixed afterward. The final reserved-filename guard was added after the scoped run. Rerun the entire suite on the combined checkpoint.
+- Five synthetic frame bodies matched 0.5 byte for byte. Ten management pages loaded from a synthetic 0.5 fixture and passed inline JavaScript syntax checks. Browser interactions still need coverage.
+- The offline qualification example passed CIEDE2000 reference pairs and chart round trips for both drivers. No physical color improvement has been established.
+- On the M5 Max, a 10,000-entry playlist repeating a single chart had warm loopback full-response p95 of 189.91 ms for 0.5 and 0.83 ms for Rust across 20 requests each. Four Rust frames reached 1.37 ms p95 across 1,000 warm responses. These samples precede the last integration edits. The 12 MP V3 renderer median was 86.68 ms in Python and 68.05 ms in Rust. The smaller JPEG V3 and LCD cases were slower in Rust. Local raw runs are in `target/http2.json`, `target/quad2.json` and `target/render3.json`.
+
+## Resume here
+
+1. Review the migration and LAN fixes, then run formatting, Clippy and the full release suite with all features. The local Rust environment is described in [the development guide](pfa-2-development.md). On this Mac without pkg-config, set `SYSTEM_DEPS_LIBHEIF_NO_PKG_CONFIG=1`, `SYSTEM_DEPS_LIBHEIF_LIB=heif` and `SYSTEM_DEPS_LIBHEIF_SEARCH_NATIVE=/opt/homebrew/opt/libheif/lib`.
+2. Exercise the remaining route contracts. In particular, change the custom editor's two-request delete/add save to an atomic replacement that retains existing membership IDs and frame cursors. Test upload, edit, deletion and collection after the grace period, including failed writes. Check virtual timers, stale job recovery, token retries and long-running resource use.
+3. Update CI, runtime docs and benchmark reports. Use `prepare --uploads` for complete baseline checksums and `--config` with the separately backed-up matching key. Rehearse recovery on a disposable copy. Keep `--online` off during local rehearsal.
+4. Build the new Rust container for Linux AMD64 and ARM64, verify broker and discovery behavior, run the Pi benchmarks and soak test, and qualify both unchanged boards using the [physical color plan](pfa-2-color-accuracy.md). Docker was unavailable locally. No live provider credentials, broker or physical panels were used.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --release --all-features --all-targets -- -D warnings
+cargo test --locked --release --all-features --all-targets
+cargo build --locked --release --all-features
+venv/bin/python scripts/check_render_parity.py
+venv/bin/python scripts/check_management.py
+```

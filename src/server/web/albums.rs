@@ -30,6 +30,7 @@ pub fn reset(db: &Connection, frame: &str) -> Result<()> {
     Ok(())
 }
 pub fn assign(db: &Connection, frame: &str, pid: Option<i64>) -> Result<Response> {
+    let private=pid.is_none() && db.query_row("SELECT count(*)>1 FROM photo_frame WHERE playlist_id=(SELECT playlist_id FROM photo_frame WHERE id=?)",[frame],|r|r.get::<_,bool>(0))?;
     let title = match pid {
         Some(p) => one(db, "SELECT name FROM playlist WHERE id=?", [p])?["name"].clone(),
         None => Value::Null,
@@ -40,6 +41,10 @@ pub fn assign(db: &Connection, frame: &str, pid: Option<i64>) -> Result<Response
     )? > 0
     {
         reset(db, frame)?;
+    }
+    if private {
+        let new = ensure(db, frame)?;
+        return assign(db, frame, Some(new));
     }
     Ok(ok(
         json!({"success":true,"playlist_id":pid,"playlist_name":title}),

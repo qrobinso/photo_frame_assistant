@@ -22,6 +22,7 @@ struct Lan {
     discovery: Option<discovery::Discovery>,
     mqtt: Option<mqtt::Broker>,
     settings: Settings,
+    invalid_mqtt: bool,
 }
 
 fn read_config(path: &Path) -> Result<Value, String> {
@@ -161,6 +162,9 @@ impl Lan {
         Ok(())
     }
     fn status(&self) -> &str {
+        if self.invalid_mqtt {
+            return "Invalid MQTT configuration";
+        }
         self.mqtt.as_ref().map_or("Disabled", mqtt::Broker::status)
     }
 }
@@ -168,7 +172,12 @@ impl Lan {
 pub fn start(db: &Path, config: &Path, port: u16, enabled: bool) -> Result<(), String> {
     let mut slot = LAN.lock().unwrap();
     *slot = None;
-    let settings = Settings::parse(read_config(&config.join("mqtt_config.json"))?)?;
+    let parsed = read_config(&config.join("mqtt_config.json")).and_then(Settings::parse);
+    let invalid_mqtt = parsed.is_err();
+    let settings = match parsed {
+        Ok(value) => value,
+        Err(_) => Settings::parse(json!({}))?,
+    };
     let mut lan = Lan {
         db: db.into(),
         config: config.into(),
@@ -177,6 +186,7 @@ pub fn start(db: &Path, config: &Path, port: u16, enabled: bool) -> Result<(), S
         discovery: None,
         mqtt: None,
         settings,
+        invalid_mqtt,
     };
     lan.restart_discovery()?;
     lan.restart_mqtt()?;
@@ -228,6 +238,7 @@ pub fn api(method: &str, path: &str, data: &Value) -> (u16, Value) {
             if next.save(&lan.config).is_err() {
                 return error(500, "Unable to save MQTT settings");
             }
+            lan.invalid_mqtt = false;
             lan.settings = next;
             if lan.restart_mqtt().is_err() {
                 return error(500, "Unable to start MQTT client");

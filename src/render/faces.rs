@@ -16,7 +16,7 @@ fn load() -> TractResult<Model> {
         .into_optimized()?
         .into_runnable()
 }
-fn infer(img: &RgbImage) -> Option<(f32, f32)> {
+fn run_detector(img: &RgbImage) -> Option<(f32, f32)> {
     let model = MODEL
         .get_or_init(|| {
             load()
@@ -60,6 +60,26 @@ fn infer(img: &RgbImage) -> Option<(f32, f32)> {
         .into_iter()
         .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))?;
     Some(((x + r) * 0.5, (y + b) * 0.5))
+}
+fn infer(img: &RgbImage) -> Option<(f32, f32)> {
+    // A second orientation or preview reuses just the framing point. Never
+    // hold the cache lock during inference or store the input pixels.
+    use sha2::{Digest, Sha256};
+    use std::{collections::VecDeque, sync::Mutex};
+    type Hit = ([u8; 32], Option<(f32, f32)>);
+    static RECENT: Mutex<VecDeque<Hit>> = Mutex::new(VecDeque::new());
+    let mut digest = Sha256::new();
+    digest.update(img.width().to_be_bytes());
+    digest.update(img.as_raw());
+    let key = digest.finalize().into();
+    if let Some((_, point)) = RECENT.lock().ok()?.iter().find(|v| v.0 == key) {
+        return *point;
+    }
+    let point = run_detector(img);
+    let mut cache = RECENT.lock().ok()?;
+    cache.push_front((key, point));
+    cache.truncate(128);
+    point
 }
 pub fn crop(img: &RgbImage, cw: u32, ch: u32) -> (u32, u32) {
     let (dx, dy) = (img.width() - cw, img.height() - ch);

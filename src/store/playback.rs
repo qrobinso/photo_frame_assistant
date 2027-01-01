@@ -5,10 +5,10 @@ use rusqlite::{
 use std::{error::Error, path::Path, time::Duration};
 
 const SCHEMA: &str = "
-CREATE TABLE pfa_trial(version INTEGER NOT NULL);
-INSERT INTO pfa_trial VALUES(1);
-CREATE INDEX pfa_order ON playlist_entry(playlist_id, \"order\", id);
-CREATE TABLE pfa_playback(
+CREATE TABLE IF NOT EXISTS pfa_trial(version INTEGER NOT NULL);
+INSERT INTO pfa_trial SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM pfa_trial);
+CREATE INDEX IF NOT EXISTS pfa_order ON playlist_entry(playlist_id, \"order\", id);
+CREATE TABLE IF NOT EXISTS pfa_playback(
     frame_id TEXT PRIMARY KEY REFERENCES photo_frame(id),
     playlist_id INTEGER NOT NULL,
     entry_id INTEGER NOT NULL,
@@ -24,6 +24,7 @@ pub fn prepare(snapshot: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
         let mut db = Connection::open(temp.path())?;
         Backup::new(&source, &mut db)?.run_to_completion(128, Duration::from_millis(1), None)?;
         db.execute_batch("PRAGMA journal_mode=DELETE;")?;
+        super::migration::validate_copy(&db)?;
         db.execute_batch(SCHEMA)?;
         db.prepare(FRAME)?;
         db.prepare(SELECT)?;
@@ -46,7 +47,11 @@ pub fn open_trial(path: &Path) -> Result<Connection, Box<dyn Error>> {
     }
     db.busy_timeout(Duration::from_millis(250))?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS pfa_format(frame_id TEXT PRIMARY KEY REFERENCES photo_frame(id) ON DELETE CASCADE,kind TEXT NOT NULL);
+    db.execute_batch("CREATE TABLE IF NOT EXISTS pfa_files(filename TEXT PRIMARY KEY,bytes INTEGER,digest BLOB,retired INTEGER);
+    CREATE TABLE IF NOT EXISTS pfa_edits(photo_id INTEGER REFERENCES photo(id) ON DELETE CASCADE,revision INTEGER,transform TEXT,PRIMARY KEY(photo_id,revision));
+    CREATE TABLE IF NOT EXISTS pfa_profiles(frame_id TEXT REFERENCES photo_frame(id) ON DELETE CASCADE,revision INTEGER,config TEXT NOT NULL,PRIMARY KEY(frame_id,revision));
+    CREATE TABLE IF NOT EXISTS pfa_originals(photo_id INTEGER PRIMARY KEY REFERENCES photo(id) ON DELETE CASCADE,filename TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS pfa_format(frame_id TEXT PRIMARY KEY REFERENCES photo_frame(id) ON DELETE CASCADE,kind TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS pfa_settings(frame_id TEXT PRIMARY KEY REFERENCES photo_frame(id) ON DELETE CASCADE, config TEXT NOT NULL DEFAULT '{}',revision INTEGER NOT NULL DEFAULT 0,counter INTEGER NOT NULL DEFAULT 0,pending INTEGER);
     CREATE TABLE IF NOT EXISTS pfa_shuffle(frame_id TEXT REFERENCES photo_frame(id) ON DELETE CASCADE,entry_id INTEGER,position INTEGER,PRIMARY KEY(frame_id,position));
     CREATE TABLE IF NOT EXISTS pfa_history(id INTEGER PRIMARY KEY,frame_id TEXT REFERENCES photo_frame(id) ON DELETE CASCADE,entry_id INTEGER);
@@ -263,6 +268,7 @@ pub fn init(output: &Path) -> Result<(), Box<dyn Error>> {
     {
         let db = Connection::open(temp.path())?;
         db.execute_batch(include_str!("schema.sql"))?;
+        super::migration::validate_copy(&db)?;
         db.execute_batch(SCHEMA)?;
     }
     temp.persist_noclobber(output)?;

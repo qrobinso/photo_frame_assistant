@@ -95,6 +95,8 @@ pub fn publish(
     let original = if let Some(d) = edits {
         img = edit(img, d)?;
         format!("{id}.jpg")
+    } else if wide.is_some() {
+        format!("{id}_p.jpg")
     } else {
         format!("{id}.{ext}")
     };
@@ -119,7 +121,7 @@ pub fn publish(
         save(root, &original, bytes)?;
     }
     if let Some(other) = wide {
-        save(root, &portrait, bytes)?;
+        // Portrait is also the gallery master.
         save(root, &landscape, other)?;
     }
     Ok(Files {
@@ -233,8 +235,15 @@ pub fn handle(
             let tx = db.unchecked_transaction()?;
             db.execute("INSERT INTO photo(filename,thumbnail,portrait_version,landscape_version,uploaded_at,heading,media_type,source) VALUES(?,?,?,?,datetime('now'),?,'photo','upload')",params![f.original,f.thumbnail,f.portrait,f.landscape,d["heading"].as_str().unwrap_or("")])?;
             let photo = db.last_insert_rowid();
+            f.record(db, &w.uploads)?;
+            let metadata = exif_fields(bytes);
+            db.execute(
+                "UPDATE photo SET exif_metadata=? WHERE id=?",
+                params![metadata.to_string(), photo],
+            )?;
             if let Ok(p) = id(&d["playlist_id"]) {
-                let _ = albums::add(db, p, &[photo], false, false)?;
+                let _ = albums::add(db, p, &[photo], true, false)?;
+                db.execute("INSERT INTO pfa_settings(frame_id,pending) SELECT id,(SELECT id FROM playlist_entry WHERE photo_id=? AND playlist_id=?2) FROM photo_frame WHERE playlist_id=?2 ON CONFLICT(frame_id) DO UPDATE SET pending=excluded.pending",params![photo,p])?;
             } else if let Ok(frame) = name(&d["frame_id"]) {
                 albums::queue(db, frame, photo)?;
             }
@@ -280,7 +289,12 @@ pub fn handle(
         ]
         .iter()
         .any(|k| d.get(k).is_some());
-    let f = publish(&w.uploads, &bytes, edits.then_some(d), None)?;
+    let mut f = publish(&w.uploads, &bytes, edits.then_some(d), None)?;
+    if !edits {
+        // Discard only the provisional copy created by this call.
+        fs::remove_file(w.uploads.join(&f.original))?;
+        f.original = old.to_owned();
+    }
     let mut meta: Value = row["exif_metadata"]
         .as_str()
         .and_then(|x| serde_json::from_str(x).ok())
@@ -291,8 +305,150 @@ pub fn handle(
             meta[key] = date.clone();
         }
     }
+    let tx = db.unchecked_transaction()?;
+    if edits {
+        f.record(db, &w.uploads)?;
+    } else {
+        track(db, &w.uploads, &f.thumbnail)?;
+    }
+    if edits {
+        let mut changes = json!({});
+        for key in [
+            "brightness",
+            "saturation",
+            "contrast",
+            "sharpness",
+            "rotation",
+        ] {
+            if let Some(value) = d.get(key) {
+                changes[key] = value.clone();
+            }
+        }
+        db.execute("INSERT INTO pfa_edits(photo_id,revision,transform) SELECT ?1,coalesce(max(revision),0)+1,?2 FROM pfa_edits WHERE photo_id=?1",params![photo,changes.to_string()])?;
+        db.execute(
+            "INSERT OR IGNORE INTO pfa_originals(photo_id,filename) VALUES(?,?)",
+            params![photo, old],
+        )?;
+    }
     db.execute("UPDATE photo SET filename=?,thumbnail=?,portrait_version=?,landscape_version=?,heading=coalesce(?,heading),exif_metadata=? WHERE id=?",params![if edits{&f.original}else{old},f.thumbnail,f.portrait,f.landscape,d["heading"].as_str(),meta.to_string(),photo])?;
+    tx.commit()?;
     Ok(ok(
         json!({"success":true,"photo_id":photo,"thumbnail":f.thumbnail,"portrait_version":f.portrait,"landscape_version":f.landscape}),
     ))
+}
+
+fn exif_fields(bytes: &[u8]) -> Value {
+    use exif::{In, Tag};
+    let mut out = json!({});
+    if let Ok(meta) = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(bytes)) {
+        for tag in [
+            Tag::Make,
+            Tag::Model,
+            Tag::DateTimeOriginal,
+            Tag::DateTimeDigitized,
+            Tag::DateTime,
+            Tag::ExposureTime,
+            Tag::FNumber,
+            Tag::FocalLength,
+            Tag::PhotographicSensitivity,
+            Tag::LensModel,
+        ] {
+            if let Some(field) = meta.get_field(tag, In::PRIMARY) {
+                let raw = match &field.value {
+                    exif::Value::Ascii(s) => s
+                        .first()
+                        .map(|s| String::from_utf8_lossy(s).into_owned())
+                        .unwrap_or_default(),
+                    _ => field.display_value().with_unit(&meta).to_string(),
+                };
+                out[tag.to_string()] = json!(raw.chars().take(256).collect::<String>());
+            }
+        }
+    }
+    out
+}
+
+fn managed_path(root: &Path, file: &str) -> Option<std::path::PathBuf> {
+    let token = file.get(..32)?;
+    if !token.bytes().all(|b| b.is_ascii_hexdigit()) || file.contains(['/', '\\', '\0']) {
+        return None;
+    }
+    let parent = if file.ends_with("_thumb.jpg") {
+        root.join("thumbnails")
+    } else {
+        root.to_owned()
+    };
+    if parent.is_symlink() {
+        return None;
+    }
+    Some(parent.join(file))
+}
+pub fn track(db: &Connection, root: &Path, file: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let path = managed_path(root, file).ok_or(INVALID)?;
+    let bytes = fs::read(path)?;
+    db.execute(
+        "INSERT OR IGNORE INTO pfa_files(filename,bytes,digest) VALUES(?,?,?)",
+        params![file, bytes.len() as i64, Sha256::digest(&bytes).as_slice()],
+    )?;
+    Ok(())
+}
+impl Files {
+    pub fn record(&self, db: &Connection, root: &Path) -> Result<()> {
+        track(db, root, &self.original)?;
+        track(db, root, &self.thumbnail)?;
+        for alias in [&self.portrait, &self.landscape].into_iter().flatten() {
+            if *alias != self.original {
+                track(db, root, alias)?;
+            }
+            let mask = format!("{alias}.mask.png");
+            if root.join(&mask).is_file() {
+                track(db, root, &mask)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Delete only files published by this server, after a full day without a
+/// database reference. A replacement by a user always fails the digest check.
+pub fn collect(db: &Connection, root: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let tx = db.unchecked_transaction()?;
+    tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS live_files(name TEXT PRIMARY KEY);
+ DELETE FROM live_files;
+ INSERT OR IGNORE INTO live_files SELECT filename FROM photo UNION ALL SELECT thumbnail FROM photo
+ UNION ALL SELECT portrait_version FROM photo UNION ALL SELECT landscape_version FROM photo
+ UNION ALL SELECT portrait_version||'.mask.png' FROM photo UNION ALL SELECT landscape_version||'.mask.png' FROM photo
+ UNION ALL SELECT filename FROM pfa_originals UNION ALL SELECT asset FROM pfa_snapshot;
+ DELETE FROM live_files WHERE name IS NULL;
+ UPDATE pfa_files SET retired=NULL WHERE retired IS NOT NULL AND filename IN live_files;
+ UPDATE pfa_files SET retired=unixepoch() WHERE retired IS NULL AND filename NOT IN live_files;")?;
+    tx.commit()?;
+    for row in rows(
+        db,
+        "SELECT filename,hex(digest) digest FROM pfa_files WHERE retired<unixepoch()-86400 LIMIT 2048",
+        [],
+    )? {
+        let file = name(&row["filename"])?;
+        let Some(path) = managed_path(root, file) else {
+            continue;
+        };
+        let base = file.strip_suffix(".mask.png").unwrap_or(file);
+        let tx =
+            rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+        if db.prepare_cached("SELECT 1 FROM photo WHERE ?1 IN(filename,thumbnail,portrait_version,landscape_version) UNION ALL SELECT 1 FROM pfa_originals WHERE filename=?1 UNION ALL SELECT 1 FROM pfa_snapshot WHERE asset=?1")?.exists([base])?{continue;}
+        if path.exists() {
+            if path.is_symlink() || path.metadata()?.len() > render::MAX_BYTES as u64 {
+                continue;
+            }
+            if row["digest"] != format!("{:X}", Sha256::digest(fs::read(&path)?)) {
+                continue;
+            }
+            fs::remove_file(path)?;
+        }
+        db.execute("DELETE FROM pfa_files WHERE filename=?", [file])?;
+        tx.commit()?;
+    }
+    Ok(())
 }

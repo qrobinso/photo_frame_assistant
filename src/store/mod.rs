@@ -1,4 +1,5 @@
 //! Storage for read-only inventory and isolated playback trials.
+pub mod migration;
 pub mod playback;
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
@@ -15,6 +16,9 @@ pub struct VideoImpact {
 /// frames, and a single video can occur multiple times in a playlist.
 pub fn video_impact(path: &Path) -> rusqlite::Result<VideoImpact> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    video_counts(&db)
+}
+pub fn video_counts(db: &Connection) -> rusqlite::Result<VideoImpact> {
     // One statement gives all counts the same snapshot. Old imports sometimes
     // only have a filename, so check both the stored media type and the suffix.
     db.query_row(

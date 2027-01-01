@@ -215,6 +215,7 @@ impl Host {
                     None,
                 )?;
                 let tx = db.unchecked_transaction()?;
+                file.record(db, &w.uploads)?;
                 db.execute("INSERT INTO photo(filename,thumbnail,heading,source,media_type,uploaded_at) VALUES(?,?,?,'plugin','photo',datetime('now'))",params![file.original,file.thumbnail,label])?;
                 let photo = db.last_insert_rowid();
                 db.execute("INSERT INTO plugin_instance(plugin_id,name,config,cron,enabled,photo_id,created_at) VALUES(?,?,?,?,1,?,datetime('now'))",params![plugin,label,config.to_string(),cron,photo])?;
@@ -344,7 +345,13 @@ fn generate(key: &Fernet, root: &Path, row: &Value) -> Result<Generation> {
         asset,
     })
 }
-fn finish(db: &Connection, row: &Value, result: Result<Generation>, elapsed: i64) -> Result<()> {
+fn finish(
+    db: &Connection,
+    root: &Path,
+    row: &Value,
+    result: Result<Generation>,
+    elapsed: i64,
+) -> Result<()> {
     let tx = db.unchecked_transaction()?;
     let i = id(&row["id"])?;
     let active = db.execute(
@@ -364,6 +371,10 @@ fn finish(db: &Connection, row: &Value, result: Result<Generation>, elapsed: i64
     match result {
         Ok(g) => {
             let f = g.files;
+            f.record(db, root)?;
+            if let Some(ref asset) = g.asset {
+                library::track(db, root, asset)?;
+            }
             db.execute("UPDATE photo SET filename=?,thumbnail=?,portrait_version=?,landscape_version=?,uploaded_at=datetime('now') WHERE id=?",params![f.original,f.thumbnail,f.portrait,f.landscape,id(&row["photo_id"])?])?;
             db.execute(
                 "INSERT OR REPLACE INTO pfa_snapshot VALUES(?,?,?)",
@@ -415,6 +426,7 @@ fn scheduler(db: Connection, root: PathBuf, key: Arc<Fernet>, online: bool) {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut running = 0;
     let mut last = -1;
+    let mut maintenance = 0;
     let zone = std::env::var("TZ")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -422,11 +434,20 @@ fn scheduler(db: Connection, root: PathBuf, key: Arc<Fernet>, online: bool) {
     loop {
         while let Ok((row, result, elapsed)) = rx.try_recv() {
             running -= 1;
-            if let Err(e) = finish(&db, &row, result, elapsed) {
+            if let Err(e) = finish(&db, &root, &row, result, elapsed) {
                 eprintln!("Plugin publication failed: {e}");
             }
         }
         let minute = Utc::now().timestamp() / 60;
+        if online && minute >= maintenance {
+            if let Err(err) = library::collect(&db, &root) {
+                eprintln!("Media collection failed: {err}");
+            }
+            maintenance = minute
+                + 60 * system::settings()["cleanup_interval"]
+                    .as_i64()
+                    .unwrap_or(24);
+        }
         if online && minute != last && schedule(&db, minute, zone).is_ok() {
             last = minute;
         }

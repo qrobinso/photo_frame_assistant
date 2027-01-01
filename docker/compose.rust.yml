@@ -1,0 +1,21 @@
+# Dedicated volume. Initialize or import a staged copy before first startup.
+services:
+  pfa:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.rust
+    image: pfa:2-local
+    init: true
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    volumes:
+      - pfa2:/data
+    network_mode: host
+    environment:
+      TZ: ${TZ:-UTC}
+    command: ["serve", "--listen", "127.0.0.1", "--port", "5000"]
+volumes:
+  pfa2: {}
