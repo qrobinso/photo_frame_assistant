@@ -1,0 +1,16 @@
+[package]
+name = "pfa"
+version = "2.0.0-dev"
+edition = "2024"
+publish = false
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+image = { version = "0.25.9", default-features = false, features = ["jpeg", "png", "gif"] }
+palette = { version = "0.7", default-features = false, features = ["std"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
