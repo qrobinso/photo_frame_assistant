@@ -4,7 +4,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libh
 WORKDIR /build
 COPY Cargo.lock Cargo.toml ./
 COPY src src
-COPY helpers/models helpers/models
 COPY templates templates
 COPY static static
 RUN cargo build --locked --release --all-features --bin pfa && strip target/release/pfa

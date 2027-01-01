@@ -412,7 +412,7 @@
         <div class="frame-info">
             <div class="frame-name">{{ frame.name or frame.id }}</div>
             <div class="frame-status">
-                {% set status = frame.get_status(now) %}
+                {% set status = frame.status %}
                 {% if status[0] == 2 %}
                 <span class="status-indicator online"><span class="status-dot"></span> Online</span>
                 {% elif status[0] == 1 %}
@@ -428,7 +428,7 @@
         <div class="header-actions">
             <label class="btn btn-outline-primary">
                 <i class="bi bi-upload"></i> Upload
-                <input type="file" id="photoUploadInput" multiple accept="image/*,video/*" style="display: none;">
+                <input type="file" id="photoUploadInput" multiple accept="image/*" style="display: none;">
             </label>
             <button id="shuffleBtn" class="btn {{ 'btn-primary' if frame.shuffle_enabled else 'btn-outline-secondary' }}">
                 <i class="bi bi-shuffle"></i> Shuffle
@@ -498,7 +498,7 @@
                         {% for photo in playlist_photos %}
                         <div class="queue-item {% if photo.id == frame.current_photo_id %}current{% elif loop.first and not frame.shuffle_enabled %}next{% endif %}" 
                              data-photo-id="{{ photo.id }}"
-                             data-date-added="{{ photo.playlist_entries[0].date_added.isoformat() if photo.playlist_entries else '' }}">
+                             data-date-added="{{ photo.playlist_entries[0].date_added if photo.playlist_entries else '' }}">
                             <div class="queue-drag"><i class="bi bi-grip-vertical"></i></div>
                             <div class="queue-thumb">
                                 <img src="{{ url_for('photos.serve_thumbnail', filename=photo.thumbnail) if photo.thumbnail else url_for('photos.serve_photo', filename=photo.filename) }}" 
@@ -545,7 +545,7 @@
                     {% for photo in bench_photos %}
                     <div class="photo-item {% if photo.id in playlist_photos|map(attribute='id')|list %}in-queue{% endif %}" 
                          data-photo-id="{{ photo.id }}"
-                         data-upload-date="{{ photo.uploaded_at.isoformat() if photo.uploaded_at else '' }}"
+                         data-upload-date="{{ photo.uploaded_at if photo.uploaded_at else '' }}"
                          onclick="togglePhoto({{ photo.id }})">
                         <img src="{{ url_for('photos.serve_thumbnail', filename=photo.thumbnail) if photo.thumbnail else url_for('photos.serve_photo', filename=photo.filename) }}" 
                              alt="" loading="lazy">

@@ -419,13 +419,13 @@ document.addEventListener('DOMContentLoaded', function() {
     console.log("Initial values - Next wake time: " + nextWakeTime + ", Sleep interval: " + sleepInterval + "ms (" + sleepInterval/1000/60 + " minutes)");
     
     // Server-side timing variables
-    var serverLastWakeTimeRaw = "{{ frame.last_wake_time.timestamp() * 1000 if frame.last_wake_time else 'null' }}";
+    var serverLastWakeTimeRaw = "{{ frame.last_ms if frame.last_wake_time else 'null' }}";
     var serverLastWakeTime = serverLastWakeTimeRaw === "null" ? null : parseFloat(serverLastWakeTimeRaw);
     var serverNextWakeTime = nextWakeTime;
     var lastServerSync = Date.now();
     
     // Deep sleep mode variables
-    var deepSleepEnabled = "{{ frame.deep_sleep_enabled|default(False) }}" === "True";
+    var deepSleepEnabled = "{{ frame.deep_sleep_enabled|default(False) }}" === "true";
     var deepSleepOverlay = document.getElementById('deepSleepOverlay');
     var deepSleepIcon = document.getElementById('deepSleepIcon');
     var isInDeepSleep = false;
@@ -761,44 +761,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 var photoPath = photoFilename.startsWith('/photos/') ? photoFilename : "/photos/" + photoFilename;
                 
                 // Check if it's a video or image
-                if (photoFilename.endsWith('.mp4') || photoFilename.endsWith('.mov')) {
-                    // Create new video element
-                    var newVideo = document.createElement('video');
-                    newVideo.className = 'photo fade-out';
-                    newVideo.id = 'currentPhoto';
-                    newVideo.autoplay = true;
-                    newVideo.loop = true;
-                    newVideo.muted = true;
-                    
-                    var source = document.createElement('source');
-                    source.src = photoPath;
-                    source.type = 'video/mp4';
-                    
-                    newVideo.appendChild(source);
-                    
-                    // Replace old element
-                    currentPhoto.parentNode.replaceChild(newVideo, currentPhoto);
-                    
-                    // Set black background for videos
-                    blurredBackground.style.backgroundImage = 'none';
-                    
-                    // Fade in after a short delay
-                    setTimeout(function() {
-                        newVideo.classList.remove('fade-out');
-                    }, 50);
-                    
-                    // Memory optimization for videos
-                    newVideo.addEventListener('loadeddata', function() {
-                        // Reduce video quality for low memory mode
-                        if (isLowMemoryMode && newVideo.videoHeight > 720) {
-                            newVideo.style.maxHeight = '720px';
-                        }
-                        checkMemory();
-                    });
-                    
-                    console.log("Video updated successfully: " + photoPath);
-                } else {
-                    // Create new image element
+                { // Create new image element
                     var newImage = document.createElement('img');
                     newImage.className = 'photo fade-out';
                     newImage.id = 'currentPhoto';
@@ -876,29 +839,6 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     
     // Preload next image if not in low memory mode
-    function preloadNextImage() {
-        if (isLowMemoryMode) return;
-        
-        fetch("/api/frame/{{ frame.id }}/peek_next")
-            .then(function(response) { return response.json(); })
-            .then(function(data) {
-                if (data.next_photo && !data.next_photo.endsWith('.mp4') && !data.next_photo.endsWith('.mov')) {
-                    var photoPath = data.next_photo.startsWith('/photos/') ? data.next_photo : "/photos/" + data.next_photo;
-                    
-                    // Only preload if not already cached
-                    if (!imageCache[photoPath]) {
-                        var preloadImg = new Image();
-                        preloadImg.src = photoPath;
-                        console.log("Preloading next image: " + photoPath);
-                    }
-                }
-            })
-            .catch(function(error) {
-                console.error('Error preloading next image:', error);
-            });
-    }
-    
-    // Function to refresh the frame with memory optimization
     function refreshFrame() {
         fetch("/api/frame/{{ frame.id }}")
             .then(function(response) { return response.json(); })
@@ -954,7 +894,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 
                 // Preload next image if not in low memory mode
                 if (!isLowMemoryMode) {
-                    setTimeout(preloadNextImage, 5000);
+                    
                 }
             })
             .catch(function(error) {

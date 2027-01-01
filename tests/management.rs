@@ -46,6 +46,40 @@ fn start_with(settings: Value) -> Server {
         .unwrap();
     Server(child, dir, url)
 }
+/// Retired controls stay gone and every inline script parses.
+fn check_page(path: &str, html: &str) {
+    assert!(html.to_lowercase().contains("<html"), "{path}");
+    for retired in [
+        "peek_next",
+        "install-playwright",
+        "id=\"colorMap\"",
+        "id=\"networkLocationForm\"",
+        "id=\"playwrightRow\"",
+        "video/*",
+    ] {
+        assert!(!html.contains(retired), "{path}: {retired}");
+    }
+    for part in html.split("<script").skip(1) {
+        let (_, script) = part.split_once('>').unwrap();
+        let (script, _) = script.split_once("</script>").unwrap();
+        if script.trim().is_empty() {
+            continue;
+        }
+        let file = tempfile::Builder::new().suffix(".js").tempfile().unwrap();
+        std::fs::write(file.path(), script).unwrap();
+        // CI has Node. Skip only the syntax check on a machine without it.
+        let Ok(out) = Command::new("node")
+            .arg("--check")
+            .arg(file.path())
+            .output()
+        else {
+            eprintln!("node is not installed, skipping the script syntax check");
+            return;
+        };
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{path}: {err}");
+    }
+}
 #[test]
 fn manage_library_and_playlist() {
     let Server(_, ref dir, ref u) = start();
@@ -134,7 +168,15 @@ fn manage_library_and_playlist() {
     ] {
         let r = c.get(format!("{u}{p}")).send().unwrap();
         assert_eq!(r.status(), 200, "{p}");
-        assert!(!r.bytes().unwrap().is_empty());
+        let html = r
+            .headers()
+            .get("content-type")
+            .is_some_and(|t| t.to_str().unwrap().starts_with("text/html"));
+        let body = r.bytes().unwrap();
+        assert!(!body.is_empty());
+        if html {
+            check_page(p, std::str::from_utf8(&body).unwrap());
+        }
     }
     assert_eq!(
         c.get(format!("{u}/api/network/locations"))

@@ -1,4 +1,4 @@
-//! In-process timing worker for scripts/benchmark.py. File I/O is outside the clock.
+//! In-process render timing. File I/O is outside the clock.
 use clap::Parser;
 use pfa::render::{Layout, Output, Panel, Profile, render};
 use std::{error::Error, fs, hint::black_box, path::PathBuf, time::Instant};

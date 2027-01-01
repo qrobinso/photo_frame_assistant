@@ -5,13 +5,9 @@
 !src/**
 !templates/
 !templates/**
-!helpers/
-!helpers/models/
-!helpers/models/face_detection_yunet_2023mar.onnx
 !static/
-!static/docs/
-!static/docs/OpenSans-SemiBold.ttf
 !static/fonts/
+!static/fonts/OpenSans-SemiBold.ttf
 !static/fonts/OpenSans-Regular.ttf
 !static/fonts/Roboto-Regular.ttf
 !static/images/

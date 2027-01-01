@@ -12,7 +12,7 @@ use resvg::{tiny_skia, usvg};
 use std::{fmt::Write, sync::LazyLock};
 
 const REGULAR: &[u8] = include_bytes!("../../static/fonts/OpenSans-Regular.ttf");
-const BOLD: &[u8] = include_bytes!("../../static/docs/OpenSans-SemiBold.ttf");
+const BOLD: &[u8] = include_bytes!("../../static/fonts/OpenSans-SemiBold.ttf");
 const FALLBACK: &[u8] = include_bytes!("../../static/fonts/Roboto-Regular.ttf");
 static OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
     let mut options = usvg::Options {

@@ -1,6 +1,6 @@
 # PFA 2.0 development
 
-The Rust binary now supports offline rendering and a loopback-only device trial. Keep using the existing server for frames. See the [approved removals](superpowers/specs/2027-01-01-pfa-2-0-design.md#approved-removals) and [migration map](superpowers/specs/2027-01-01-pfa-2-0-route-map.md) for the release scope.
+This guide covers building, offline rendering and a loopback-only trial. Parts of it describe an early milestone, so the [checkpoint](pfa-2-checkpoint.md) takes precedence on what is implemented. See the [approved removals](superpowers/specs/2027-01-01-pfa-2-0-design.md#approved-removals) and [migration map](superpowers/specs/2027-01-01-pfa-2-0-route-map.md) for the release scope.
 
 From the repository root, use stable Rust with Cargo. For the optional project-local toolchain in this checkout, set the following variables in the current shell first.
 
@@ -64,12 +64,12 @@ E-paper defaults to nominal inks and Floyd–Steinberg diffusion. Use `--nearest
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --release
+cargo test --locked --release --all-features
 cargo build --locked --release
-python scripts/check_render_parity.py
 ```
 
-The last command requires Pillow and NumPy in the selected Python environment. It compares native-size six-ink charts in both orientations and one RGB565 ramp with the 0.5 converters. It checks packing and rotation. Photographic dithering and JPEG output can differ from 0.5.
+The tests pin native-size six-ink charts in both orientations and one RGB565 ramp to hashes of the 0.5 converter output. They also load each management page and check its inline scripts when Node.js is installed.
 
-## Measure rendering and server performance
+## Performance
 
-See the [benchmark procedure and local results](pfa-2-benchmarks.md). The benchmark compares the 0.5 Python converters with the release build of the Rust library. Its optional Flask baseline uses an isolated SQLite database and requires the existing Python application dependencies.
+See the [0.5 and 2.0 benchmarks](pfa-2-benchmarks.md). `cargo run --release --example render_bench -- --help` times the renderer alone.

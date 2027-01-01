@@ -271,3 +271,74 @@ fn preview_rejects_truncation_and_unknown_panel_codes() {
         assert!(panel.decode(&body, Profile::default()).is_err());
     }
 }
+
+#[test]
+fn frame_bodies_match_0_5_byte_for_byte() {
+    // SHA-256 of the bodies made by the 0.5 Python converters at 1dc46ea.
+    use sha2::{Digest, Sha256};
+    let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let dir = tempdir().unwrap();
+    for (kind, orientation, expected) in [
+        (
+            "compressed",
+            "portrait",
+            "7365a8af472aa430d5c351027e112c8032d2d80667d6cbe8e83847e5a0e16e88",
+        ),
+        (
+            "epaper",
+            "portrait",
+            "608b98cbc20242775ea402c11078f51be934697b3b9eb5d02e79798f50c48068",
+        ),
+        (
+            "compressed",
+            "landscape",
+            "ea87bb73270dbb27db6f82d4a0b404f99b931bfb2ce859592639d7450b34a9c4",
+        ),
+        (
+            "epaper",
+            "landscape",
+            "7fab3f63b67f391139ad7c6aafc8a6ec9eb32fbdaa38594aa50a0a4ae787d671",
+        ),
+        (
+            "rgb565",
+            "portrait",
+            "3929f30b0111feec9e1f19fbc5e047de102e81b132f1442d5304098409841232",
+        ),
+    ] {
+        let chart = match (kind, orientation) {
+            ("rgb565", _) => {
+                RgbImage::from_fn(320, 240, |x, y| Rgb([x as u8, y as u8, (x + 3 * y) as u8]))
+            }
+            (_, o) => {
+                let (w, h) = if o == "portrait" {
+                    (1200, 1600)
+                } else {
+                    (1600, 1200)
+                };
+                RgbImage::from_fn(w, h, |x, y| {
+                    Rgb(BARS[((x / 13 + y / 31 + x % 2) % 6) as usize])
+                })
+            }
+        };
+        chart.save(dir.path().join("input.png")).unwrap();
+        let args = ["--type", kind, "--orientation", orientation];
+        let output = render(dir.path(), &args[..if kind == "rgb565" { 2 } else { 4 }]);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{err}");
+        let path = dir.path().join("frame.bin");
+        let digest = Sha256::digest(fs::read(&path).unwrap());
+        assert_eq!(hex(&digest), expected, "{kind} {orientation}");
+        if kind != "rgb565" {
+            let tag = [if kind == "compressed" { 1 } else { 2 }];
+            let token = Sha256::new()
+                .chain_update(b"pfa2")
+                .chain_update(tag)
+                .chain_update(digest)
+                .chain_update([0; 8])
+                .finalize();
+            let token = format!("r2-{}", &hex(&token)[..24]);
+            assert!(String::from_utf8_lossy(&output.stdout).contains(&token));
+        }
+        fs::remove_file(path).unwrap();
+    }
+}

@@ -5,9 +5,9 @@
         <div class="photo-item" 
              data-photo-id="{{ photo.id }}"
              data-filename="{{ photo.filename }}"
-             data-uploaded="{{ photo.uploaded_at.isoformat() if photo.uploaded_at else '' }}"
+             data-uploaded="{{ photo.uploaded_at if photo.uploaded_at else '' }}"
              data-media-type="{{ photo.media_type or 'photo' }}"
-             data-playlists="{{ photo_playlists.get(photo.id, [])|join(',') }}"
+             data-playlists="{{ photo.playlists|join(',') }}"
              onclick="handlePhotoClick(event, {{ photo.id }})">
             <img src="{{ url_for('photos.serve_thumbnail', filename=photo.thumbnail) if photo.thumbnail else url_for('photos.serve_photo', filename=photo.filename) }}" 
                  alt="{{ photo.filename }}" loading="lazy">
@@ -43,7 +43,7 @@
         <p class="text-muted">Upload your first photo to get started.</p>
         <label class="btn btn-primary">
             <i class="bi bi-upload"></i> Upload Photos
-            <input type="file" accept="image/*,video/*" multiple style="display: none;" 
+            <input type="file" accept="image/*" multiple style="display: none;" 
                    onchange="handleFileUpload(this.files)">
         </label>
     </div>

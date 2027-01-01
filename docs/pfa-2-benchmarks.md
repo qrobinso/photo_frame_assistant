@@ -1,5 +1,7 @@
 # PFA 0.5 and 2.0 benchmarks
 
+**Historical record.** These comparisons need the 0.5 Python server, which was removed after commit `1dc46ea`. Check out that commit to repeat them.
+
 ## Reproduce the run
 
 Use a quiet machine with stable power and run the two versions on the same host. From the repository root, activate the Python environment and [Rust toolchain](pfa-2-development.md). The renderer benchmark needs Python 3.11 or later, Pillow, NumPy and stable Rust on Linux or macOS. Add the 0.5 server dependencies for the optional Flask baseline.
@@ -18,7 +20,7 @@ Each engine runs in its own process for each case. The runner alternates which e
 - **Peak MiB** is the worker's peak resident memory, including its runtime and imports, from `wait4`. **Worker CPU seconds** cover the entire process including startup, warmups and output. These process totals and per-render latency have different boundaries.
 - **Median ratio** divides Python time by Rust time. Above 1 means Rust finished sooner.
 - **Correctness** requires byte equality for the native 1200 × 1600 six-ink PNG and 320 × 240 RGB565 ramp. All final e-paper bodies must be 960,000 bytes with valid ink codes. LCD bodies must be 153,600 bytes. JPEG inputs can yield different pixels because the decoders, resizing and error diffusion differ. The benchmark cannot establish equivalent visual quality.
-- **Inputs** include the [bundled JPEG](../static/images/overlay_default_image.jpg) at 1344 × 1632 in portrait and a rotated, resized 4000 × 3000 landscape JPEG made from that sample. The latter measures a 12 MP workload on one synthetic enlargement. It does not represent a varied camera library.
+- **Inputs** include the bundled JPEG at 1344 × 1632 in portrait and a rotated, resized 4000 × 3000 landscape JPEG made from that sample. The latter measures a 12 MP workload on one synthetic enlargement. It does not represent a varied camera library.
 - **Flask baseline** times the 0.5 device blueprint through the Flask test client, ending when the complete packed body is available. It includes ORM work, event logging, temporary JPEG creation, conversion and response construction. Each size gets a fresh file-backed SQLite database, one ordered frame and repeated entries referencing the same chart. The SQL hook counts update parameter sets, including batches. Temporary JPEG counts are net growth after warmups. There is no network listener, Wi-Fi transfer or panel refresh.
 
 ## Initial local results at `47a8851`

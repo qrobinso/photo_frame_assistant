@@ -699,7 +699,7 @@
                 <div class="playlist-list" id="playlistList">
                     {% for playlist in playlists %}
                     <div class="playlist-option" data-playlist-id="{{ playlist.id }}">
-                        {% set recent_photos = playlist.entries.limit(4).all() %}
+                        {% set recent_photos = playlist.entries[:4] %}
                         {% if recent_photos %}
                         <div class="playlist-preview">
                             {% for entry in recent_photos %}
@@ -721,7 +721,7 @@
                         <div class="playlist-details">
                             <div class="playlist-name">{{ playlist.name }}</div>
                             <div class="playlist-meta">
-                                {{ playlist.entries.count() }} photos
+                                {{ playlist.photo_count }} photos
                             </div>
                             {% if playlist.frames %}
                             <div class="playlist-frames">

@@ -89,27 +89,9 @@
   <!-- ── Page header ── -->
   <div class="page-header">
     <h1 class="page-title"><i class="bi bi-puzzle me-2"></i>Plugins</h1>
-    <button class="btn btn-outline-secondary btn-sm" onclick="reloadPlugins()" title="Re-scan plugins directory">
+    <button class="btn btn-outline-secondary btn-sm" onclick="reloadPlugins()" title="Refresh catalog">
       <i class="bi bi-arrow-clockwise me-1"></i>Reload Plugins
     </button>
-  </div>
-
-  <!-- ── System requirements ── -->
-  <div class="req-card" id="reqCard">
-    <div class="section-title">System Requirements</div>
-    <div class="req-row" id="playwrightRow">
-      <span class="req-fail"><i class="bi bi-x-circle-fill"></i></span>
-      <span>Playwright Chromium — <em>checking…</em></span>
-    </div>
-    <div id="playwrightInstallArea" style="display:none;" class="mt-2">
-      <div id="playwrightInstallHint"><p class="text-muted small mb-2">Chromium is required for HTML-to-image rendering. Install it once:</p></div>
-      <button class="btn btn-sm btn-warning" onclick="installPlaywright()">
-        <i class="bi bi-download me-1"></i>Install Chromium
-      </button>
-      <span id="installSpinner" class="ms-2" style="display:none;">
-        <span class="spinner-border spinner-border-sm"></span> Installing…
-      </span>
-    </div>
   </div>
 
   <!-- ── Available plugins ── -->
@@ -235,72 +217,10 @@ function showToast(msg, type = 'success') {
 
 // ── Init ───────────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
-  checkPlaywright();
+  
   loadCatalog();
   loadInstances();
 });
-
-// ── Playwright status ──────────────────────────────────────────────────────
-function checkPlaywright() {
-  fetch('/api/plugins/playwright-status')
-    .then(r => r.json())
-    .then(data => {
-      const row  = document.getElementById('playwrightRow');
-      const area = document.getElementById('playwrightInstallArea');
-      const hint = document.getElementById('playwrightInstallHint');
-
-      if (data.ok) {
-        row.innerHTML = `<span class="req-ok"><i class="bi bi-check-circle-fill"></i></span>
-                         <span>Playwright Chromium — <strong>installed</strong></span>`;
-        area.style.display = 'none';
-      } else if (data.detail === 'missing_system_libs') {
-        row.innerHTML = `<span class="req-fail"><i class="bi bi-x-circle-fill"></i></span>
-                         <span>Playwright Chromium — <strong>browser downloaded but missing system libraries</strong></span>`;
-        hint.innerHTML = `<div class="alert alert-warning mt-2 p-2 small">
-          Chromium is downloaded but requires system libraries that need <strong>root/sudo</strong> to install.<br>
-          Run this on the server as root:
-          <pre class="mt-1 mb-0 p-2 bg-dark text-white rounded">apt-get install -y libnspr4 libnss3 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libgbm1 libxkbcommon0 libasound2</pre>
-          Or try the button below (works if this server has passwordless sudo):
-        </div>`;
-        area.style.display = 'block';
-      } else {
-        row.innerHTML = `<span class="req-fail"><i class="bi bi-x-circle-fill"></i></span>
-                         <span>Playwright Chromium — <strong>not installed</strong></span>`;
-        hint.innerHTML = `<p class="text-muted small mb-2">Chromium browser needs to be downloaded once:</p>`;
-        area.style.display = 'block';
-      }
-    })
-    .catch(() => {});
-}
-
-function installPlaywright() {
-  document.getElementById('playwrightInstallArea').querySelector('button').disabled = true;
-  document.getElementById('installSpinner').style.display = 'inline';
-  fetch('/api/plugins/install-playwright', {method:'POST'})
-    .then(r => r.json())
-    .then(() => {
-      pollInstall();
-    });
-}
-
-function pollInstall() {
-  fetch('/api/plugins/install-playwright/status')
-    .then(r => r.json())
-    .then(data => {
-      if (data.running) {
-        setTimeout(pollInstall, 2000);
-      } else {
-        document.getElementById('installSpinner').style.display = 'none';
-        if (data.success) {
-          showToast('Chromium installed successfully!');
-          checkPlaywright();
-        } else {
-          showToast('Chromium install failed. Check server logs.', 'error');
-          document.getElementById('playwrightInstallArea').querySelector('button').disabled = false;
-        }
-      }
-    });
-}
 
 // ── Catalog ────────────────────────────────────────────────────────────────
 function loadCatalog() {

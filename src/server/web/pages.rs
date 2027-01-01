@@ -1,4 +1,4 @@
-//! Adapt the 0.5 Jinja views to plain, eagerly projected records.
+//! Render the Jinja views from plain, eagerly projected records.
 use super::*;
 use axum::response::Html;
 use minijinja::{Environment, value::Kwargs};
@@ -28,105 +28,6 @@ fn url(endpoint: String, args: Kwargs) -> String {
         _ => "/".into(),
     }
 }
-fn cut(s: &mut String, start: &str, end: &str) {
-    if let Some(a) = s.find(start)
-        && let Some(b) = s[a..].find(end)
-    {
-        s.replace_range(a..a + b, "");
-    }
-}
-fn adapt(name: &str, source: &str) -> String {
-    let mut s = source.replace("\r\n", "\n");
-    match name {
-        "integrations" => {
-            cut(
-                &mut s,
-                "{% include 'partials/integrations/google",
-                "{% endblock %}",
-            );
-            s = s.replacen("{% endblock %}", "</div>{% endblock %}", 1);
-            if let Some(i) = s.find("// Load Google Photos status") {
-                s.truncate(i);
-                s.push_str("});</script>{% endblock %}");
-            }
-        }
-        "plugins" => {
-            cut(
-                &mut s,
-                "<!-- ── System requirements",
-                "<!-- ── Available plugins",
-            );
-            cut(&mut s, "// ── Playwright status", "// ── Catalog");
-            s = s
-                .replace("checkPlaywright();", "")
-                .replace("Re-scan plugins directory", "Refresh catalog");
-        }
-        "partials/settings/frame_display" => cut(
-            &mut s,
-            "<label for=\"colorMap\"",
-            "</div>\n\n        <div class=\"preview-section\">",
-        ),
-        "edit_settings" => {
-            cut(
-                &mut s,
-                "function updateColorCount",
-                "function previewFrameSettings",
-            );
-            s = s
-                .replace("updateColorCount();", "")
-                .replace("updateColorPreview();", "");
-        }
-        "view_frame" => {
-            cut(&mut s, "function preloadNextImage", "function refreshFrame");
-            s = s.replace("setTimeout(preloadNextImage, 5000);", "");
-            cut(
-                &mut s,
-                "if (photoFilename.endsWith('.mp4')",
-                "// Create new image element",
-            );
-            s = s.replace(
-                "// Create new image element",
-                "{ // Create new image element",
-            );
-        }
-        _ => (),
-    }
-    for (a, b) in [
-        ("playlist.entries.limit(4).all()", "playlist.entries[:4]"),
-        ("playlist.entries.limit(3).all()", "playlist.entries[:3]"),
-        (".entries.count()", ".photo_count"),
-        ("get_flashed_messages(with_categories=true)", "[]"),
-        ("frame.get_status(now)", "frame.status"),
-        ("if frame.get_status else", "if frame.status else"),
-        (
-            "Photo.query.get(frame.current_photo_id)",
-            "frame.current_photo",
-        ),
-        ("get_next_photo(frame.id)", "frame.next_photo"),
-        (
-            "(now - frame.last_wake_time).total_seconds()",
-            "(frame.age * 60)",
-        ),
-        (
-            "(frame.next_wake_time - now).total_seconds()",
-            "(frame.due * 60)",
-        ),
-        (".strftime('%H:%M:%S')", "[11:19]"),
-        (".strftime('%H:%M')", "[11:16]"),
-        (".strftime('%b %d, %Y')", "[:10]"),
-        ("frame.last_wake_time.timestamp() * 1000", "frame.last_ms"),
-        ("=== \"True\"", "=== \"true\""),
-        (".isoformat()", ""),
-        ("photo_playlists.get(photo.id, [])", "photo.playlists"),
-        ("'%02d:00'|format(hour)", "hour|hour"),
-        ("image/*,video/*", "image/*"),
-        ("<option value=\"video\">Videos Only</option>", ""),
-        ("Python Version", "PFA Version"),
-    ] {
-        s = s.replace(a, b);
-    }
-    s
-}
 static VIEWS: LazyLock<Environment<'static>> = LazyLock::new(|| {
     let mut env = Environment::new();
     env.set_unknown_method_callback(minijinja_contrib::pycompat::unknown_method_callback);
@@ -135,7 +36,7 @@ static VIEWS: LazyLock<Environment<'static>> = LazyLock::new(|| {
     env.add_filter("from_json", |s: String| -> minijinja::Value {
         minijinja::Value::from_serialize(serde_json::from_str::<Value>(&s).unwrap_or_default())
     });
-    macro_rules! load{($($n:literal),*)=>{$(env.add_template_owned(concat!($n,".html"),adapt($n,include_str!(concat!("../../../templates/",$n,".html")))).expect($n);)*};}
+    macro_rules! load{($($n:literal),*)=>{$(env.add_template(concat!($n,".html"),include_str!(concat!("../../../templates/",$n,".html"))).expect($n);)*};}
     load!(
         "base",
         "manage_frames",

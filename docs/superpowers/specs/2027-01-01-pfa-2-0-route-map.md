@@ -1,5 +1,7 @@
 # PFA 2.0 — Route migration map
 
+**Links to Python files** refer to the 0.5 source, which was removed after commit `1dc46ea`.
+
 Companion to the [Rust server design](2027-01-01-pfa-2-0-design.md). This inventory covers the seven Flask blueprints at `90262e3`. Each row represents a declared route. Combined GET and POST routes need separate fixtures. Implicit HEAD and OPTIONS and static file serving require independent checks.
 
 The third column names the shared operation behind each adapter. Multiple adapters may call one operation with different inputs and serializers. Preserve legacy methods, paths, parameter names, payload types, status codes and headers unless a row explicitly changes them. Use the linked 0.5 handler as the test reference. The final column describes the intended Rust behavior, with the old handler serving as a baseline.

@@ -20,6 +20,7 @@ Paused by request on the local branch `pfa-2-rust`. This is a development build.
 - Saving a custom playlist is one request and all or nothing. Surviving entries keep their IDs, so frames keep their place. Moving a photo to the top queues it next.
 - A due plugin waits until about 90 seconds before the first sleeping frame that shows it is expected, allowing for that board's measured clock error. It keeps its plain schedule when it is on no playlist, a virtual frame shows it, a frame is overdue, or a board has not yet completed a timed wake. No run waits more than 12 hours. The last run on the Plugins page is therefore older than the schedule suggests.
 - Face results are remembered by the detector's thumbnail instead of every decoded pixel.
+- The 0.5 Python server, its tests, Docker files and docs are removed. Restore them from `1dc46ea`. Output hashes from 0.5 are kept in `tests/render_cli.rs`.
 
 ## Resume here
 
@@ -33,6 +34,4 @@ cargo fmt --all -- --check
 cargo clippy --locked --release --all-features --all-targets -- -D warnings
 cargo test --locked --release --all-features --all-targets
 cargo build --locked --release --all-features
-venv/bin/python scripts/check_render_parity.py
-venv/bin/python scripts/check_management.py
 ```

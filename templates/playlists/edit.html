@@ -601,7 +601,7 @@
                 {% for photo in bench_photos %}
                 <div class="photo-card {% if photo.id in playlist_photos|map(attribute='id')|list %}in-playlist{% endif %}" 
                      data-photo-id="{{ photo.id }}"
-                     data-upload-date="{{ photo.uploaded_at.isoformat() if photo.uploaded_at else '' }}"
+                     data-upload-date="{{ photo.uploaded_at if photo.uploaded_at else '' }}"
                      onclick="toggleSelection(this)">
                     <img src="{{ url_for('photos.serve_thumbnail', filename=photo.thumbnail) if photo.thumbnail else url_for('photos.serve_photo', filename=photo.filename) }}" 
                          alt="" loading="lazy">
@@ -632,7 +632,7 @@
 </div>
 
 <!-- Hidden Elements -->
-<input type="file" id="photoUploadInput" multiple accept="image/*,video/*" style="display: none;">
+<input type="file" id="photoUploadInput" multiple accept="image/*" style="display: none;">
 
 <!-- Modals & Progress -->
 <div id="uploadProgress" class="position-fixed bottom-0 end-0 m-4 p-3 bg-white rounded shadow-lg border" style="display: none; z-index: 1000; min-width: 300px;">

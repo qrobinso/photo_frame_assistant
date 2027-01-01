@@ -7,9 +7,7 @@ const SIDE: usize = 640;
 type Model = TypedRunnableModel<TypedModel>;
 static MODEL: OnceLock<Option<Model>> = OnceLock::new();
 fn load() -> TractResult<Model> {
-    let mut file = std::io::Cursor::new(include_bytes!(
-        "../../helpers/models/face_detection_yunet_2023mar.onnx"
-    ));
+    let mut file = std::io::Cursor::new(include_bytes!("face_detection_yunet_2023mar.onnx"));
     tract_onnx::onnx()
         .model_for_read(&mut file)?
         .with_input_fact(0, f32::fact([1, 3, SIDE, SIDE]).into())?
