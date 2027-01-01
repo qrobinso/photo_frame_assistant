@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use pfa::render::{Layout, MAX_BYTES, Output, Panel, Profile, render};
+use pfa::store::migration;
 use std::{
     error::Error,
     fs::{self, File},
@@ -30,32 +31,53 @@ enum Commands {
         snapshot: PathBuf,
         #[arg(long)]
         output: PathBuf,
+        /// Snapshot of uploads for the cutover checksum baseline.
+        #[arg(long)]
+        uploads: Option<PathBuf>,
+        /// Matching credentials and settings from the same snapshot.
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
     /// Serve a PFA 2.0 database. Defaults to isolated loopback.
     Serve {
-        #[arg(long)]
+        #[arg(long, env = "DB_PATH")]
         db: PathBuf,
-        #[arg(long)]
+        #[arg(long, env = "UPLOAD_PATH")]
         uploads: PathBuf,
         #[arg(long, default_value_t = 5050)]
         port: u16,
         #[arg(long, default_value = "127.0.0.1")]
         listen: std::net::IpAddr,
         /// Private configuration directory with the matching plugin key.
-        #[arg(long)]
+        #[arg(long, env = "CONFIG_PATH")]
         config: Option<PathBuf>,
         /// Enable network providers, schedules and LAN integration.
         #[arg(long)]
         online: bool,
     },
-    /// Check a PFA 0.5 snapshot for video and retired network settings.
+    /// Inventory a consistent snapshot without modifying the library.
     Doctor {
         /// Path to a consistent SQLite backup.
         #[arg(long)]
         db: PathBuf,
-        /// Optional configuration directory. Only file presence is checked.
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Check file readability and codec support.
+        #[arg(long)]
+        uploads: Option<PathBuf>,
+        #[arg(long, default_value_t = 5050)]
+        port: u16,
+    },
+    /// After pausing writers, export a manual recovery bundle to a new directory.
+    ExportRecovery {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        uploads: PathBuf,
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
     },
 }
 
@@ -184,8 +206,13 @@ impl Job {
     }
 }
 
-fn doctor(db: &Path, config: Option<&Path>) -> Result<(), Box<dyn Error>> {
-    let impact = pfa::store::video_impact(db)?;
+fn doctor(
+    db: &Path,
+    config: Option<&Path>,
+    uploads: Option<&Path>,
+    port: u16,
+) -> Result<(), Box<dyn Error>> {
+    let impact = migration::doctor(db, config, uploads, port)?;
     let network = match config {
         None => "unchecked",
         Some(dir) if !dir.is_dir() => return Err("invalid configuration directory".into()),
@@ -212,10 +239,21 @@ fn doctor(db: &Path, config: Option<&Path>) -> Result<(), Box<dyn Error>> {
 
 fn main() -> ExitCode {
     let (action, result) = match Cli::parse().command {
-        Commands::Init { output } => ("Initialize", pfa::store::playback::init(&output)),
-        Commands::Prepare { snapshot, output } => {
-            ("Prepare", pfa::store::playback::prepare(&snapshot, &output))
-        }
+        Commands::Init { output } => ("Initialize", migration::prepare(None, &output, None, None)),
+        Commands::Prepare {
+            snapshot,
+            output,
+            uploads,
+            config,
+        } => (
+            "Prepare",
+            migration::prepare(
+                Some(&snapshot),
+                &output,
+                uploads.as_deref(),
+                config.as_deref(),
+            ),
+        ),
         Commands::Serve {
             db,
             uploads,
@@ -228,7 +266,24 @@ fn main() -> ExitCode {
             pfa::server::serve(&db, &uploads, port, listen, config.as_deref(), online),
         ),
         Commands::Render(job) => ("Render", job.run()),
-        Commands::Doctor { db, config } => ("Inventory", doctor(&db, config.as_deref())),
+        Commands::Doctor {
+            db,
+            config,
+            uploads,
+            port,
+        } => (
+            "Inventory",
+            doctor(&db, config.as_deref(), uploads.as_deref(), port),
+        ),
+        Commands::ExportRecovery {
+            db,
+            config,
+            uploads,
+            output,
+        } => (
+            "Recovery export",
+            migration::export_recovery(&db, &uploads, &config, &output),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
