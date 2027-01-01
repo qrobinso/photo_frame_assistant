@@ -1,0 +1,425 @@
+{
+  "clock": {
+    "plugin_id": "clock",
+    "display_name": "Clock",
+    "default_cron": "* * * * *",
+    "description": "Displays the current time and date as a styled full-screen image. No API key needed.",
+    "config_schema": {
+      "timezone": {
+        "type": "select",
+        "label": "Timezone",
+        "default": "UTC",
+        "options": [
+          "UTC",
+          "America/New_York",
+          "America/Chicago",
+          "America/Denver",
+          "America/Los_Angeles",
+          "America/Anchorage",
+          "Pacific/Honolulu",
+          "America/Toronto",
+          "America/Vancouver",
+          "America/Montreal",
+          "America/Halifax",
+          "America/St_Johns",
+          "America/Regina",
+          "America/Mexico_City",
+          "America/Bogota",
+          "America/Lima",
+          "America/Caracas",
+          "America/La_Paz",
+          "America/Santiago",
+          "America/Argentina/Buenos_Aires",
+          "America/Sao_Paulo",
+          "Europe/London",
+          "Europe/Dublin",
+          "Europe/Lisbon",
+          "Europe/Paris",
+          "Europe/Madrid",
+          "Europe/Rome",
+          "Europe/Berlin",
+          "Europe/Amsterdam",
+          "Europe/Brussels",
+          "Europe/Zurich",
+          "Europe/Vienna",
+          "Europe/Warsaw",
+          "Europe/Prague",
+          "Europe/Budapest",
+          "Europe/Stockholm",
+          "Europe/Oslo",
+          "Europe/Copenhagen",
+          "Europe/Helsinki",
+          "Europe/Riga",
+          "Europe/Tallinn",
+          "Europe/Vilnius",
+          "Europe/Bucharest",
+          "Europe/Sofia",
+          "Europe/Athens",
+          "Europe/Istanbul",
+          "Europe/Kyiv",
+          "Europe/Minsk",
+          "Europe/Moscow",
+          "Europe/Samara",
+          "Europe/Yekaterinburg",
+          "Asia/Dubai",
+          "Asia/Tehran",
+          "Asia/Riyadh",
+          "Asia/Beirut",
+          "Asia/Jerusalem",
+          "Africa/Cairo",
+          "Africa/Nairobi",
+          "Africa/Johannesburg",
+          "Africa/Lagos",
+          "Africa/Casablanca",
+          "Asia/Karachi",
+          "Asia/Kolkata",
+          "Asia/Kathmandu",
+          "Asia/Dhaka",
+          "Asia/Colombo",
+          "Asia/Yangon",
+          "Asia/Bangkok",
+          "Asia/Ho_Chi_Minh",
+          "Asia/Jakarta",
+          "Asia/Singapore",
+          "Asia/Kuala_Lumpur",
+          "Asia/Manila",
+          "Asia/Taipei",
+          "Asia/Hong_Kong",
+          "Asia/Shanghai",
+          "Asia/Seoul",
+          "Asia/Tokyo",
+          "Asia/Vladivostok",
+          "Australia/Perth",
+          "Australia/Darwin",
+          "Australia/Adelaide",
+          "Australia/Brisbane",
+          "Australia/Sydney",
+          "Australia/Melbourne",
+          "Pacific/Auckland",
+          "Pacific/Fiji",
+          "Pacific/Honolulu"
+        ]
+      },
+      "theme": {
+        "type": "select",
+        "label": "Theme",
+        "options": [
+          "dark",
+          "light",
+          "midnight",
+          "sunrise"
+        ],
+        "default": "dark"
+      }
+    },
+    "version": "1.0.0"
+  },
+  "front_pages": {
+    "plugin_id": "front_pages",
+    "display_name": "Newspaper Front Pages",
+    "default_cron": "0 7 * * *",
+    "description": "Shows today's newspaper front page via the Freedom Forum (frontpages.freedomforum.org). No API key required.",
+    "config_schema": {
+      "newspaper": {
+        "type": "select",
+        "label": "Newspaper",
+        "options": [
+          "NY_NYT",
+          "DC_WP",
+          "WSJ",
+          "USAT",
+          "CA_LAT",
+          "IL_CT",
+          "TX_HC",
+          "PA_PI",
+          "TX_SAEN",
+          "TX_DMN",
+          "MA_BG",
+          "CA_SFC",
+          "NY_DN",
+          "FL_MH",
+          "GA_AJC",
+          "MI_DFP",
+          "OH_CPD",
+          "MO_KCS",
+          "NJ_SL",
+          "NE_OWH",
+          "VA_RTD",
+          "UT_DH",
+          "UAE_GN",
+          "CAN_TGAM"
+        ],
+        "default": "NY_NYT"
+      },
+      "custom_code": {
+        "type": "string",
+        "label": "Custom newspaper code (overrides selection above)",
+        "default": "",
+        "placeholder": "e.g. CA_LAT — find codes at frontpages.freedomforum.org"
+      }
+    },
+    "version": "1.0.0"
+  },
+  "immich": {
+    "plugin_id": "immich",
+    "display_name": "Immich Photos",
+    "default_cron": "0 * * * *",
+    "description": "Displays a random photo from your Immich server, filtered by album or person.",
+    "config_schema": {
+      "server_url": {
+        "type": "string",
+        "label": "Immich Server URL (e.g. http://192.168.1.10:2283)",
+        "required": true
+      },
+      "api_key": {
+        "type": "string",
+        "label": "API Key",
+        "secret": true,
+        "required": true
+      },
+      "source_type": {
+        "type": "select",
+        "label": "Photo Source",
+        "options": [
+          "random",
+          "album",
+          "person"
+        ],
+        "default": "random"
+      },
+      "source_id": {
+        "type": "string",
+        "label": "Album or Person ID (required for album/person source)"
+      }
+    },
+    "version": "1.0.0"
+  },
+  "nasa_apod": {
+    "plugin_id": "nasa_apod",
+    "display_name": "NASA Astronomy Picture of the Day",
+    "default_cron": "0 7 * * *",
+    "description": "Displays NASA's Astronomy Picture of the Day with title and description. Updates daily.",
+    "config_schema": {
+      "api_key": {
+        "type": "string",
+        "label": "NASA API Key (leave blank for DEMO_KEY)",
+        "default": "DEMO_KEY",
+        "secret": true
+      },
+      "show_explanation": {
+        "type": "select",
+        "label": "Show Description",
+        "options": [
+          "yes",
+          "no"
+        ],
+        "default": "yes"
+      }
+    },
+    "version": "1.0.0"
+  },
+  "news_headlines": {
+    "plugin_id": "news_headlines",
+    "display_name": "News Headlines",
+    "default_cron": "0 * * * *",
+    "description": "Fetches top headlines from NewsAPI.org and renders them as a styled image. Updates hourly.",
+    "config_schema": {
+      "api_key": {
+        "type": "string",
+        "label": "NewsAPI Key",
+        "secret": true,
+        "required": true
+      },
+      "country": {
+        "type": "string",
+        "label": "Country Code (e.g. us, gb, au)",
+        "default": "us"
+      },
+      "category": {
+        "type": "select",
+        "label": "Category",
+        "options": [
+          "general",
+          "technology",
+          "business",
+          "science",
+          "health",
+          "entertainment",
+          "sports"
+        ],
+        "default": "technology"
+      },
+      "num_headlines": {
+        "type": "integer",
+        "label": "Number of Headlines",
+        "default": 8
+      },
+      "theme": {
+        "type": "select",
+        "label": "Theme",
+        "options": [
+          "dark",
+          "light"
+        ],
+        "default": "dark"
+      }
+    },
+    "version": "1.0.0"
+  },
+  "product_hunt": {
+    "plugin_id": "product_hunt",
+    "display_name": "Product Hunt",
+    "default_cron": "0 * * * *",
+    "description": "Shows today's featured products from Product Hunt — name, tagline, vote count, and topics.",
+    "config_schema": {
+      "access_token": {
+        "type": "string",
+        "label": "Developer Access Token",
+        "secret": true,
+        "required": true
+      },
+      "num_products": {
+        "type": "integer",
+        "label": "Number of Products",
+        "default": 8
+      },
+      "theme": {
+        "type": "select",
+        "label": "Theme",
+        "options": [
+          "dark",
+          "light",
+          "orange"
+        ],
+        "default": "dark"
+      }
+    },
+    "version": "1.0.0"
+  },
+  "sports_scores": {
+    "plugin_id": "sports_scores",
+    "display_name": "Sports Scores",
+    "default_cron": "*/15 * * * *",
+    "description": "Shows live and recent scores from ESPN. No API key required. Updates every 15 minutes.",
+    "config_schema": {
+      "league": {
+        "type": "select",
+        "label": "League",
+        "options": [
+          "NFL",
+          "NBA",
+          "MLB",
+          "NHL",
+          "Premier League",
+          "MLS",
+          "La Liga",
+          "Serie A",
+          "Bundesliga",
+          "Champions League"
+        ],
+        "default": "NBA"
+      },
+      "num_games": {
+        "type": "integer",
+        "label": "Max Games to Show",
+        "default": 8
+      }
+    },
+    "version": "1.0.0"
+  },
+  "this_day_in_history": {
+    "plugin_id": "this_day_in_history",
+    "display_name": "This Day in History",
+    "default_cron": "0 6 * * *",
+    "description": "Shows notable historical events that happened on today's date, sourced from Wikipedia. No API key required.",
+    "config_schema": {
+      "num_events": {
+        "type": "integer",
+        "label": "Number of Events",
+        "default": 7
+      },
+      "theme": {
+        "type": "select",
+        "label": "Theme",
+        "options": [
+          "dark",
+          "light",
+          "sepia"
+        ],
+        "default": "dark"
+      }
+    },
+    "version": "1.0.0"
+  },
+  "unsplash": {
+    "plugin_id": "unsplash",
+    "display_name": "Unsplash Photos",
+    "default_cron": "0 * * * *",
+    "description": "Fetches a fresh random photo from Unsplash matching your search query and displays it full-screen.",
+    "config_schema": {
+      "api_key": {
+        "type": "string",
+        "label": "Unsplash Access Key",
+        "secret": true,
+        "required": true
+      },
+      "query": {
+        "type": "string",
+        "label": "Search Query (e.g. mountain, ocean, architecture)",
+        "required": true
+      },
+      "orientation": {
+        "type": "select",
+        "label": "Orientation",
+        "options": [
+          "portrait",
+          "landscape",
+          "squarish",
+          "any"
+        ],
+        "default": "portrait"
+      }
+    },
+    "version": "1.0.0"
+  },
+  "weather_dashboard": {
+    "plugin_id": "weather_dashboard",
+    "display_name": "Weather Dashboard",
+    "default_cron": "0 * * * *",
+    "description": "Shows current conditions and a 5-day forecast for any city. Requires a free OpenWeatherMap API key.",
+    "config_schema": {
+      "api_key": {
+        "type": "string",
+        "label": "OpenWeatherMap API Key",
+        "secret": true,
+        "required": true
+      },
+      "location": {
+        "type": "string",
+        "label": "Location — city (e.g. London), city+country (London,UK), US city+state+country (Springfield,NJ,US), or lat,lon",
+        "required": true,
+        "default": "London"
+      },
+      "units": {
+        "type": "select",
+        "label": "Units",
+        "options": [
+          "metric",
+          "imperial",
+          "standard"
+        ],
+        "default": "metric"
+      },
+      "theme": {
+        "type": "select",
+        "label": "Theme",
+        "options": [
+          "dark",
+          "light"
+        ],
+        "default": "dark"
+      }
+    },
+    "version": "1.0.0"
+  }
+}
