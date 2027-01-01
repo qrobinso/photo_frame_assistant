@@ -1,4 +1,5 @@
-//! Read-only checks against a PFA 0.5 database snapshot.
+//! Storage for read-only inventory and isolated playback trials.
+pub mod playback;
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 

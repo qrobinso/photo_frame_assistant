@@ -13,7 +13,7 @@ const NOMINAL: [[u8; 3]; 6] = [
     [0, 255, 0],
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Waveshare,
     Seeed,
@@ -121,6 +121,23 @@ fn nearest(pixel: Color, swatches: &[Color; 6]) -> usize {
     best
 }
 
+const CUBE: [usize; 8] = [0, 4, 5, 6, 3, 6, 2, 1];
+
+// The nominal inks occupy six vertices of the RGB cube. Each component
+// independently chooses its closer endpoint. Cyan, magenta and ties need
+// the full search in palette order. Measured swatches always use that search.
+#[inline]
+fn nominal_ink([r, g, b]: Color) -> usize {
+    let index =
+        (usize::from(r > 127.5) << 2) | (usize::from(g > 127.5) << 1) | usize::from(b > 127.5);
+    let ink = CUBE[index];
+    if ink == 6 || r == 127.5 || g == 127.5 || b == 127.5 {
+        nearest([r, g, b], &NOMINAL.map(|p| p.map(f32::from)))
+    } else {
+        ink
+    }
+}
+
 impl Panel {
     fn codes(self) -> [u8; 6] {
         match self {
@@ -130,6 +147,19 @@ impl Panel {
     }
 
     pub(super) fn encode(self, image: &RgbImage, profile: Profile, dither: bool) -> Vec<u8> {
+        if profile.lightness.is_none() {
+            self.pack::<false>(image, profile, dither)
+        } else {
+            self.pack::<true>(image, profile, dither)
+        }
+    }
+
+    fn pack<const CALIBRATED: bool>(
+        self,
+        image: &RgbImage,
+        profile: Profile,
+        dither: bool,
+    ) -> Vec<u8> {
         debug_assert_eq!(image.dimensions(), PANEL_SIZE);
         let codes = self.codes();
         let swatches = profile.inks.map(|rgb| rgb.map(f32::from));
@@ -140,17 +170,38 @@ impl Panel {
         let mut body = Vec::with_capacity(w * image.height() as usize / 2);
         for row in image.rows() {
             let mut high = 0;
-            for (x, p) in row.enumerate() {
-                let mut rgb = profile.map(p.0);
-                for (v, error) in rgb.iter_mut().zip(current[x + 1]) {
-                    *v = (*v + error).clamp(0., 255.);
-                }
-                let ink = nearest(rgb, &swatches);
+            let mut emit = |x: usize, ink: usize| {
                 if x % 2 == 0 {
                     high = codes[ink] << 4;
                 } else {
                     body.push(high | codes[ink]);
                 }
+            };
+            for (x, p) in row.enumerate() {
+                // Exact, unperturbed nominal ink has no residual to diffuse.
+                if !CALIBRATED && current[x + 1] == [0.; 3] {
+                    let [r, g, b] = p.0;
+                    let index = ((r >> 7) << 2) | ((g >> 7) << 1) | (b >> 7);
+                    let ink = CUBE[index as usize];
+                    if ink < NOMINAL.len() && p.0 == NOMINAL[ink] {
+                        emit(x, ink);
+                        continue;
+                    }
+                }
+                let mut rgb = if CALIBRATED {
+                    profile.map(p.0)
+                } else {
+                    p.0.map(f32::from)
+                };
+                for (v, error) in rgb.iter_mut().zip(current[x + 1]) {
+                    *v = (*v + error).clamp(0., 255.);
+                }
+                let ink = if CALIBRATED {
+                    nearest(rgb, &swatches)
+                } else {
+                    nominal_ink(rgb)
+                };
+                emit(x, ink);
                 if dither {
                     for (i, v) in rgb.into_iter().enumerate() {
                         let unit = (v - swatches[ink][i]) / 16.;
@@ -182,5 +233,25 @@ impl Panel {
             *p = lookup[c as usize].ok_or(RenderError::InvalidFrame)?;
         }
         Ok(image)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nominal_lookup_matches_exhaustive_search_including_ties() {
+        let swatches = NOMINAL.map(|p| p.map(f32::from));
+        let values = [
+            0., 1., 30., 65.25, 90., 127., 127.5, 128., 165., 225., 254., 255.,
+        ];
+        for r in values {
+            for g in values {
+                for b in values {
+                    let rgb = [r, g, b];
+                    assert_eq!(nominal_ink(rgb), nearest(rgb, &swatches), "{rgb:?}");
+                }
+            }
+        }
     }
 }

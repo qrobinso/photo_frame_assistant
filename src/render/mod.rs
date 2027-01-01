@@ -2,6 +2,10 @@
 mod ink;
 pub use ink::{Panel, Profile};
 
+use fast_image_resize::{
+    PixelType, ResizeOptions, Resizer,
+    images::{Image, ImageRef},
+};
 use image::{
     DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage, codecs::jpeg::JpegEncoder, imageops,
 };
@@ -9,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::io::Cursor;
 use thiserror::Error;
 
+pub const RENDERER_VERSION: u32 = 2;
 pub const MAX_BYTES: usize = 10 * 1024 * 1024;
 const MAX_PIXELS: u64 = 48_000_000;
 const PANEL_SIZE: (u32, u32) = (1200, 1600);
@@ -25,6 +30,8 @@ pub enum RenderError {
     InvalidFrame,
     #[error(transparent)]
     Image(#[from] image::ImageError),
+    #[error(transparent)]
+    Resize(#[from] fast_image_resize::ResizeError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -57,6 +64,9 @@ pub struct Artifact {
 impl Artifact {
     pub fn bytes(&self) -> &[u8] {
         &self.body
+    }
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.body
     }
     pub fn body_hash(&self) -> &[u8; 32] {
         &self.hash
@@ -149,10 +159,15 @@ fn compose(image: RgbImage, (w, h): (u32, u32), layout: Layout) -> Result<RgbIma
     if (iw, ih) == (w, h) {
         return Ok(image);
     }
-    // Lanczos resizes vertically first. Bound the temporary surface as well.
-    let resize = |img: &RgbImage, x, y| {
-        check_size((img.width(), y))?;
-        Ok::<_, RenderError>(imageops::resize(img, x, y, imageops::FilterType::Lanczos3))
+    // Crop in the resampler so a full-resolution crop never has to be copied.
+    let input = ImageRef::new(iw, ih, image.as_raw(), PixelType::U8x3)
+        .map_err(|_| RenderError::Dimensions)?;
+    let resize = |x, y, options: ResizeOptions| {
+        check_size((iw, y))?;
+        check_size((x, ih))?;
+        let mut output = Image::new(x, y, PixelType::U8x3);
+        Resizer::new().resize(&input, &mut output, &options)?;
+        RgbImage::from_raw(x, y, output.into_vec()).ok_or(RenderError::Dimensions)
     };
     let wide = iw * h > ih * w;
     match layout {
@@ -163,8 +178,13 @@ fn compose(image: RgbImage, (w, h): (u32, u32), layout: Layout) -> Result<RgbIma
             } else {
                 (iw, (iw * h / w).max(1))
             };
-            let crop = imageops::crop_imm(&image, (iw - cw) / 2, (ih - ch) / 2, cw, ch).to_image();
-            resize(&crop, w, h)
+            let options = ResizeOptions::new().crop(
+                ((iw - cw) / 2).into(),
+                ((ih - ch) / 2).into(),
+                cw.into(),
+                ch.into(),
+            );
+            resize(w, h, options)
         }
         Layout::Fit => {
             let (fw, fh) = if wide {
@@ -172,7 +192,7 @@ fn compose(image: RgbImage, (w, h): (u32, u32), layout: Layout) -> Result<RgbIma
             } else {
                 ((iw * h / ih).max(1), h)
             };
-            let scaled = resize(&image, fw, fh)?;
+            let scaled = resize(fw, fh, ResizeOptions::new())?;
             let mut canvas = RgbImage::new(w, h);
             imageops::replace(
                 &mut canvas,

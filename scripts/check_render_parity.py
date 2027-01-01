@@ -42,19 +42,27 @@ def compare(binary, image, kind, expected, *extra):
     print(f"{label}  {len(actual)} bytes  {digest.hexdigest()}")
 
 
+def ink_chart(width, height):
+    y, x = np.ogrid[:height, :width]
+    # Unequal axes, hard transitions, mixed nibbles and all six inks.
+    return Image.fromarray(INKS[(x // 13 + y // 31 + (x % 2)) % 6])
+
+
+def lcd_ramp():
+    y, x = np.ogrid[:240, :320]
+    ramp = np.stack(np.broadcast_arrays(x, y, x + 3 * y), axis=-1)
+    return Image.fromarray(ramp.astype(np.uint8))
+
+
 def main(binary):
     for orientation, width, height in (
         ("portrait", 1200, 1600), ("landscape", 1600, 1200)
     ):
-        y, x = np.ogrid[:height, :width]
-        # Unequal axes, hard transitions, mixed nibbles and all six inks.
-        image = Image.fromarray(INKS[(x // 13 + y // 31 + (x % 2)) % 6])
+        image = ink_chart(width, height)
         for kind, encode in (("compressed", img_to_array), ("epaper", img_to_epaper_4bit)):
             compare(binary, image, kind, encode(image, orientation), "--orientation", orientation)
 
-    y, x = np.ogrid[:240, :320]
-    ramp = np.stack(np.broadcast_arrays(x, y, x + 3 * y), axis=-1)
-    image = Image.fromarray(ramp.astype(np.uint8))
+    image = lcd_ramp()
     compare(binary, image, "rgb565", img_to_rgb565(image))
 
 

@@ -19,6 +19,22 @@ struct Cli {
 enum Commands {
     /// Produce a single offline frame body without accessing server state.
     Render(Job),
+    /// Make a new, isolated device trial database from a 0.5 snapshot.
+    Prepare {
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Run the experimental ordered photo endpoint on loopback only.
+    Serve {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        uploads: PathBuf,
+        #[arg(long, default_value_t = 5050)]
+        port: u16,
+    },
     /// Check a PFA 0.5 snapshot for video and retired network settings.
     Doctor {
         /// Path to a consistent SQLite backup.
@@ -183,6 +199,12 @@ fn doctor(db: &Path, config: Option<&Path>) -> Result<(), Box<dyn Error>> {
 
 fn main() -> ExitCode {
     let (action, result) = match Cli::parse().command {
+        Commands::Prepare { snapshot, output } => {
+            ("Prepare", pfa::store::playback::prepare(&snapshot, &output))
+        }
+        Commands::Serve { db, uploads, port } => {
+            ("Server", pfa::server::serve(&db, &uploads, port))
+        }
         Commands::Render(job) => ("Render", job.run()),
         Commands::Doctor { db, config } => ("Inventory", doctor(&db, config.as_deref())),
     };
