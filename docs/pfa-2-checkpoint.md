@@ -16,6 +16,7 @@ Paused by request on the local branch `pfa-2-rust`. This is a development build.
 - E-paper requests (`compressed`, `epaper`, `epd`) receive content tokens by default. Every frame repaints once after the upgrade. Set `tokens` to `false` through the render settings API for a client that needs numeric IDs.
 - Snap to hour now reaches the boards. In 0.5 the device endpoint never applied it. Uploads up to 50 MiB and 51 megapixels are accepted.
 - The frame settings page offers measured ink presets, dithering, tone and edge options, and previews what the panel will show. Standard colors remain the default until a preset is chosen per frame. The presets are third-party measurements, not measurements of these panels.
+- The Immich plugin is removed, leaving nine. An Immich instance imported from 0.5 keeps its last photo, never runs, and can be deleted on the Plugins page.
 
 ## Resume here
 

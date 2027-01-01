@@ -7,7 +7,6 @@ fn legacy_catalog_and_secrets() {
     let crons = [
         ("clock", "* * * * *"),
         ("front_pages", "0 7 * * *"),
-        ("immich", "0 * * * *"),
         ("nasa_apod", "0 7 * * *"),
         ("news_headlines", "0 * * * *"),
         ("product_hunt", "0 * * * *"),
@@ -71,10 +70,7 @@ fn public_generator_and_snapshot_round_trip() {
 fn reject_invalid_config_before_fetch_without_echoing_secrets() {
     for (id, cfg) in [
         ("unknown", json!({})),
-        (
-            "immich",
-            json!({"api_key":"private","server_url":"localhost","source_type":"person"}),
-        ),
+        ("immich", json!({"api_key":"private"})),
         (
             "news_headlines",
             json!({"api_key":"private","num_headlines":"oops"}),

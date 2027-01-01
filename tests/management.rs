@@ -169,7 +169,7 @@ fn plugin_lifecycle() {
         .unwrap()
         .json::<Value>()
         .unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 10);
+    assert_eq!(list.as_array().unwrap().len(), 9);
     let inst = c
         .post(&base)
         .json(&json!({"plugin_id":"clock","name":"Test clock","config":{"timezone":"UTC"}}))
@@ -227,6 +227,17 @@ fn plugin_lifecycle() {
         200
     );
     assert_eq!(old, stored());
+    // An instance of a plugin that 2.0 dropped can only be viewed or deleted.
+    conn.execute("INSERT INTO plugin_instance(id,plugin_id,name,config,cron,enabled) VALUES(3,'immich','Old','{}','0 * * * *',1)", [])
+        .unwrap();
+    let old = format!("{base}/3");
+    let seen = c.get(&old).send().unwrap().json::<Value>().unwrap();
+    assert_eq!(seen["supported"], false);
+    for action in ["run", "enable"] {
+        let r = c.post(format!("{old}/{action}")).send().unwrap();
+        assert_eq!(r.status(), 410, "{action}");
+    }
+    assert_eq!(c.delete(&old).send().unwrap().status(), 200);
     assert_eq!(c.delete(&one).send().unwrap().status(), 200);
     assert_eq!(
         c.get(format!("{u}/api/photos/1")).send().unwrap().status(),

@@ -33,7 +33,7 @@ fn render(id: &str, snapshot: &Snapshot) {
     stored.asset = snapshot.asset.clone();
     for wide in [false, true] {
         let (jpeg, mask) = stored.render_with_mask(wide).unwrap();
-        let has_text = !matches!(id, "front_pages" | "immich");
+        let has_text = id != "front_pages";
         assert_eq!(mask.contains(&255), has_text);
         if matches!(id, "apod" | "unsplash") {
             assert!(mask.rows().take(800).all(|mut row| row.all(|p| p.0 == [0])));
@@ -106,47 +106,6 @@ fn front_page_keeps_masthead_on_previous_day() {
     assert!(page.get_pixel(50, 15)[0] > 200);
     assert!(page.get_pixel(50, 1500)[0] < 60);
     render("front_pages", &snap);
-}
-
-#[test]
-fn immich_filters_assets_authenticates_and_supports_heif() {
-    for source in ["album", "person", "random"] {
-        let cfg = json!({"server_url":"frame.invalid:2283","api_key":"test-private","source_type":source,"source_id":"example"});
-        let preview = Cell::new(false);
-        let snap = collect("immich", &cfg, instant(), &|req, _| {
-            assert_eq!(req.headers()["x-api-key"], "test-private");
-            match req.url().path() {
-                "/api/albums" => {
-                    assert_eq!(source, "random");
-                    response(json!([{"id":"empty","assetCount":0},{"id":"example","assetCount":2}]))
-                }
-                "/api/albums/example" => response(
-                    json!({"assets":[{"id":"video","type":"VIDEO"},{"id":"img","type":"IMAGE"}]}),
-                ),
-                "/api/search/metadata" => {
-                    assert_eq!(source, "person");
-                    assert_eq!(req.method(), "POST");
-                    let body: Value =
-                        serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
-                    assert_eq!(body["personIds"][0], "example");
-                    response(json!({"assets":{"items":[{"id":"img"}]}}))
-                }
-                "/api/assets/img/original" => Ok(include_bytes!("fixture.heic").to_vec()),
-                "/api/assets/img/thumbnail" => {
-                    assert_eq!(req.url().query(), Some("size=preview"));
-                    preview.set(true);
-                    fixture()
-                }
-                path => panic!("Unexpected {path}"),
-            }
-        })
-        .unwrap();
-        assert_eq!(preview.get(), !cfg!(feature = "libheif-rs"));
-        if source == "person" {
-            render("immich", &snap);
-        }
-        assert!(collect("immich", &cfg, instant(), &|_, _| response(json!([]))).is_err());
-    }
 }
 
 #[test]
@@ -383,10 +342,6 @@ fn failures_never_publish_or_echo_provider_bodies() {
     for (id, config) in [
         ("clock", json!({"theme":false})),
         ("front_pages", json!({})),
-        (
-            "immich",
-            json!({"server_url":"frame.invalid","api_key":"test-private"}),
-        ),
         ("nasa_apod", json!({"api_key":"test-private"})),
         ("news_headlines", json!({"api_key":"test-private"})),
         ("product_hunt", json!({"access_token":"test-private"})),
@@ -411,79 +366,4 @@ fn stale_revision_is_rejected_before_rendering() {
     let mut snapshot = collect("clock", &json!({}), instant(), &|_, _| panic!()).unwrap();
     snapshot.revision = 0;
     assert!(snapshot.render(false).is_err());
-}
-
-#[test]
-fn immich_rejects_malformed_sources_before_fetch() {
-    for source in [
-        json!("all"),
-        json!(""),
-        json!("  "),
-        json!(null),
-        json!(false),
-    ] {
-        let cfg =
-            json!({"server_url":"frame.invalid","source_type":source,"api_key":"test-private"});
-        assert!(
-            collect("immich", &cfg, instant(), &|_, _| panic!(
-                "unexpected request"
-            ))
-            .is_err()
-        );
-    }
-    let cfg = json!({"server_url":"https://frame.invalid/photos///","source_type":" album ","source_id":"chosen","api_key":"test-private"});
-    let snap = collect(
-        "immich",
-        &cfg,
-        instant(),
-        &|req, _| match req.url().as_str() {
-            "https://frame.invalid/photos/api/albums/chosen" => {
-                response(json!({"assets":[{"id":"selected"}]}))
-            }
-            "https://frame.invalid/photos/api/assets/selected/original" => fixture(),
-            _ => panic!("Request outside the chosen album"),
-        },
-    )
-    .unwrap();
-    assert!(!snap.asset.is_empty());
-    let cfg = json!({"server_url":"frame.invalid:2283/","api_key":"test-private"});
-    let called = Cell::new(false);
-    assert!(
-        collect("immich", &cfg, instant(), &|req, _| {
-            assert_eq!(req.url().as_str(), "http://frame.invalid:2283/api/albums");
-            called.set(true);
-            response(json!([]))
-        })
-        .is_err()
-    );
-    assert!(called.get());
-}
-
-#[test]
-fn immich_rejects_malformed_servers_before_attaching_credentials() {
-    for server in [
-        "http://",
-        "https://",
-        "https:/frame.invalid",
-        "http:/frame.invalid",
-        "https:///frame.invalid",
-        "https//frame.invalid",
-        "http:frame.invalid",
-        "https:",
-        "http:",
-        "frame.invalid:/photos",
-        "https://frame.invalid:/photos",
-        "ftp://frame.invalid",
-        "//frame.invalid",
-        "https://user@frame.invalid",
-        "http://frame.invalid?x=y",
-        "https:\\frame.invalid",
-        "http://frame.invalid#fragment",
-    ] {
-        let cfg = json!({"server_url":server,"api_key":"test-private"});
-        let result = collect("immich", &cfg, instant(), &|_, _| {
-            panic!("Unexpected request for {server}")
-        });
-        assert!(result.is_err(), "{server}");
-    }
 }

@@ -376,7 +376,10 @@ function renderInstances(list) {
       ? `<img src="${inst.thumbnail_url}" alt="thumb" onclick="openLightbox(${inst.id})" title="View full image">`
       : `<div class="no-thumb"><i class="bi bi-image"></i></div>`;
 
-    const statusHtml = inst.enabled
+    const retired = inst.supported === false;
+    const statusHtml = retired
+      ? `<span class="status-badge status-disabled">No longer supported</span>`
+      : inst.enabled
       ? `<span class="status-badge status-enabled">Enabled</span>`
       : `<span class="status-badge status-disabled">Disabled</span>`;
 
@@ -400,6 +403,7 @@ function renderInstances(list) {
       <td>${lastRunHtml}</td>
       <td>
         <div class="d-flex gap-1 flex-wrap">
+          ${retired ? '' : `
           <button class="btn btn-sm btn-outline-primary" title="Run Now"
                   onclick="runNow(${inst.id})">
             <i class="bi bi-play-fill"></i>
@@ -407,15 +411,16 @@ function renderInstances(list) {
           <button class="btn btn-sm btn-outline-secondary" title="Edit"
                   onclick="openEditModal(${inst.id})">
             <i class="bi bi-pencil"></i>
-          </button>
+          </button>`}
           <button class="btn btn-sm btn-outline-success" title="Add to Playlist"
                   onclick="openPlaylistModal(${inst.photo_id})">
             <i class="bi bi-collection-play"></i>
           </button>
+          ${retired ? '' : `
           <button class="btn btn-sm btn-outline-${inst.enabled ? 'warning' : 'success'}" title="${inst.enabled ? 'Disable' : 'Enable'}"
                   onclick="toggleEnable(${inst.id}, ${inst.enabled})">
             <i class="bi bi-${inst.enabled ? 'pause-fill' : 'play-fill'}"></i>
-          </button>
+          </button>`}
           <button class="btn btn-sm btn-outline-info" title="Run History"
                   onclick="toggleHistory(${inst.id})">
             <i class="bi bi-clock-history"></i>

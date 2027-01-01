@@ -332,3 +332,9 @@ pub(crate) fn render_masked(
         size,
     })
 }
+
+#[cfg(feature = "libheif-rs")]
+#[test]
+fn decodes_heif() {
+    assert!(decode(include_bytes!("fixture.heic")).is_ok());
+}

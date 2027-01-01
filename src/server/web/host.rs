@@ -236,6 +236,9 @@ impl Host {
         let tx = db.unchecked_transaction()?;
         let row = instance(db, i)?;
         let plugin = name(&row["plugin_id"])?;
+        if matches!((m, rest), ("POST", ["run" | "enable"])) && schema(plugin).is_none() {
+            return Err(Failure::Input(410, "Removed in PFA 2.0"));
+        }
         match (m, rest) {
             ("GET", []) => return Ok(ok(public(row)?)),
             ("GET", ["history"]) => {
@@ -402,6 +405,9 @@ fn schedule(db: &Connection, minute: i64, zone: chrono_tz::Tz) -> Result<()> {
         "SELECT i.id,i.cron,i.plugin_id,s.minute FROM plugin_instance i LEFT JOIN pfa_schedule s ON s.instance_id=i.id WHERE i.enabled=1 AND coalesce(s.retry_at,0)<=unixepoch()",
         [],
     )? {
+        if schema(name(&row["plugin_id"])?).is_none() {
+            continue;
+        }
         let Some(cron) = row["cron"].as_str().and_then(Schedule::parse) else {
             continue;
         };
@@ -484,5 +490,22 @@ fn scheduler(db: Connection, root: PathBuf, key: Arc<Fernet>, online: bool) {
             }
         }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn plugins_removed_since_0_5_are_never_scheduled() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE plugin_instance(id INTEGER PRIMARY KEY,plugin_id TEXT,cron TEXT,enabled INTEGER);
+            CREATE TABLE pfa_runs(instance_id INTEGER PRIMARY KEY,minute INTEGER,started INTEGER);
+            CREATE TABLE pfa_schedule(instance_id INTEGER PRIMARY KEY,minute INTEGER,retry_at INTEGER,failures INTEGER DEFAULT 0);
+            INSERT INTO plugin_instance VALUES(1,'immich','* * * * *',1),(2,'clock','* * * * *',1);")
+        .unwrap();
+        schedule(&db, Utc::now().timestamp() / 60, chrono_tz::UTC).unwrap();
+        let queued = rows(&db, "SELECT instance_id FROM pfa_runs", []).unwrap();
+        assert_eq!(queued, [json!({"instance_id":2})]);
     }
 }
