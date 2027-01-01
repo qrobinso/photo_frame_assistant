@@ -156,6 +156,7 @@ impl Worker {
             Operation::Image(request) | Operation::Warm(request) => request,
         };
         let id = &request.device_id;
+        playback::forgive_changed(&self.db, &self.uploads)?;
         let version = playback::data_version(&self.db)?;
         let frame = playback::frame(&self.db, id)?;
         let format = format(&frame, &request.kind);
@@ -167,6 +168,11 @@ impl Worker {
         let selected = frame.select(&self.db, if warm { i64::MAX } else { now_ms() })?;
         if warm && selected.is_none() {
             return Ok(Response::new(Body::empty()));
+        }
+        // Keep the picture on the wall when every photo is unreadable, for
+        // example while the library volume is offline.
+        if selected.is_none() && frame.has_photos(&self.db)? {
+            return Err(DeliveryError::Source);
         }
         let source = selected.as_ref().map(|s| {
             if s.variant
@@ -185,15 +191,23 @@ impl Worker {
                 .filter(|v| !v.is_empty())
                 .unwrap_or(&s.filename)
         });
-        let (body, hit) = self
+        let rendered = self
             .cache
-            .get(&self.uploads, source, format, &recipe.settings)?;
+            .get(&self.uploads, source, format, &recipe.settings);
+        if rendered.is_err()
+            && let Some(s) = &selected
+            && let Some(file) = source
+            && playback::failed(&self.db, &self.uploads, s.photo, file)?
+        {
+            web::system::log("ERROR", &format!("Skipping unreadable photo {}", s.photo));
+        }
+        let (body, hit) = rendered?;
         if warm {
             return Ok(Response::new(Body::empty()));
         }
         let photo_id = if let Format::Packed(panel, _) = format
-            && recipe.matches(format)
-            && recipe.config["tokens"] == true
+            && recipe.tokens()
+            && matches!(request.kind.as_str(), "compressed" | "epaper" | "epd")
             && selected.is_some()
         {
             crate::render::token(panel, sha2::Sha256::digest(&body).into(), recipe.counter)
@@ -402,7 +416,7 @@ pub fn serve(
             tower_http::services::ServeDir::new("static/fonts"),
         )
         .fallback(web::dispatch)
-        .layer(axum::extract::DefaultBodyLimit::max(15 * 1024 * 1024))
+        .layer(axum::extract::DefaultBodyLimit::max(web::MAX_BODY))
         .layer(axum::Extension(admin))
         .with_state(queue);
     tokio::runtime::Builder::new_current_thread()

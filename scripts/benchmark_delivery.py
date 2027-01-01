@@ -58,7 +58,7 @@ def fetch(port, device):
         headers = perf_counter_ns() - start
         body = response.read()
         total = perf_counter_ns() - start
-        if (response.status != 200 or response.getheader("X-Photo-ID") != "1"
+        if (response.status != 200 or not (response.getheader("X-Photo-ID") or "").startswith(("1", "r2-"))
                 or response.getheader("Content-Length") != "960000" or len(body) != 960000):
             raise RuntimeError(f"Bad device response {response.status}")
         return headers, total, response.getheader("X-PFA-Cache")

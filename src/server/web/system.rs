@@ -1,4 +1,5 @@
 use super::*;
+use crate::render::MAX_MIB;
 use chrono::Offset;
 use std::{
     fs,
@@ -25,6 +26,10 @@ pub fn init(config: &Path, port: u16) -> std::result::Result<(), Box<dyn Error>>
             }
         }
     }
+    // 0.5 accepted any number here. Never refuse to start over it.
+    if let Some(n) = settings["max_upload_size"].as_i64() {
+        settings["max_upload_size"] = json!(n.clamp(1, MAX_MIB as i64));
+    }
     validate(&settings)?;
     STATE
         .set(System {
@@ -43,7 +48,9 @@ fn validate(v: &Value) -> Result<()> {
     if !matches!(
         v["log_level"].as_str(),
         Some("DEBUG" | "INFO" | "WARNING" | "ERROR")
-    ) || !matches!(v["max_upload_size"].as_i64(), Some(1..=10))
+    ) || !v["max_upload_size"]
+        .as_u64()
+        .is_some_and(|n| (1..=MAX_MIB as u64).contains(&n))
         || !matches!(v["cleanup_interval"].as_i64(), Some(1..=8760))
         || !matches!(v["discovery_port"].as_i64(), Some(0..=65535))
         || !v["dark_mode"].is_boolean()

@@ -13,7 +13,13 @@ impl Drop for Server {
     }
 }
 fn start() -> Server {
+    start_with(json!({}))
+}
+fn start_with(settings: Value) -> Server {
     let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(config.join("server_settings.json"), settings.to_string()).unwrap();
     let db = dir.path().join("test.db");
     assert!(
         Command::new(env!("CARGO_BIN_EXE_pfa"))
@@ -28,7 +34,8 @@ fn start() -> Server {
         .arg(db)
         .arg("--uploads")
         .arg(dir.path())
-        .args(["--port", "0"])
+        .args(["--port", "0", "--config"])
+        .arg(config)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -225,4 +232,98 @@ fn plugin_lifecycle() {
         c.get(format!("{u}/api/photos/1")).send().unwrap().status(),
         404
     );
+}
+
+#[test]
+fn every_0_5_upload_limit_still_starts() {
+    for (saved, effective) in [(20, 20), (50, 50), (500, 50)] {
+        let Server(_, _, ref u) = start_with(json!({"max_upload_size":saved}));
+        let html = Client::new()
+            .get(format!("{u}/info"))
+            .send()
+            .unwrap()
+            .text()
+            .unwrap();
+        let option = format!("<option value=\"{effective}\" selected>");
+        assert!(html.contains(&option), "{saved}");
+    }
+}
+
+#[test]
+fn panel_options_are_saved_previewed_and_imported() {
+    let Server(_, _, ref u) = start();
+    let c = Client::new();
+    let post = |p: &str, v: Value| {
+        let r = c.post(format!("{u}{p}")).json(&v).send().unwrap();
+        r.status().as_u16()
+    };
+    for id in ["AAAA", "BBBB"] {
+        assert_eq!(
+            post("/manage_frames", json!({"device_id":id,"name":id})),
+            200
+        );
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(30, 40, image::Rgb([255, 0, 0]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    use base64::Engine;
+    let image = base64::engine::general_purpose::STANDARD.encode(png.get_ref());
+    assert_eq!(post("/api/gallery/add", json!({"image":image})), 200);
+    assert_eq!(
+        post("/api/playlist/add", json!({"frame_id":"AAAA","photo_id":1})),
+        200
+    );
+    let page = |id: &str| {
+        let r = c.get(format!("{u}/frames/{id}/settings")).send().unwrap();
+        r.text().unwrap()
+    };
+    assert!(page("AAAA").contains("value=\"spectra6\""));
+    let form = json!({"name":"AAAA","render_options":"1","palette":"spectra6","dither":"stucki",
+        "strength":"90","exposure":"10","s_curve":"20","solid":"on"});
+    assert_eq!(post("/frames/AAAA/settings", form), 200);
+    let read = |id: &str| {
+        c.get(format!("{u}/api/frames/{id}/render-settings"))
+            .send()
+            .unwrap()
+            .json::<Value>()
+            .unwrap()["settings"]
+            .clone()
+    };
+    let saved = read("AAAA");
+    assert_eq!(saved["palette"], "spectra6");
+    assert_eq!(
+        (&saved["solid"], &saved["lab"]),
+        (&json!(true), &json!(false))
+    );
+    assert!(page("AAAA").contains("value=\"spectra6\" selected"));
+    // A client that predates these controls must not reset them.
+    assert_eq!(post("/frames/AAAA/settings", json!({"name":"AAAA"})), 200);
+    assert_eq!(read("AAAA"), saved);
+    let bad = json!({"name":"AAAA","render_options":"1","palette":"nope","dither":"stucki"});
+    assert_eq!(post("/frames/AAAA/settings", bad), 400);
+    assert_eq!(read("AAAA"), saved);
+    assert_eq!(
+        post(
+            "/api/frames/BBBB/import-settings",
+            json!({"source_frame_id":"AAAA"})
+        ),
+        200
+    );
+    assert_eq!(read("BBBB")["palette"], "spectra6");
+
+    let preview = || {
+        c.get(format!("{u}/frames/AAAA/preview"))
+            .send()
+            .unwrap()
+            .bytes()
+            .unwrap()
+    };
+    assert!(preview().starts_with(&[255, 216]));
+    let wake = format!("{u}/api/next_photo?device_id=AAAA&type=epaper");
+    assert_eq!(c.get(wake).send().unwrap().bytes().unwrap().len(), 960000);
+    let shown = image::load_from_memory(&preview()).unwrap().to_rgb8();
+    assert_eq!(shown.dimensions(), (1200, 1600));
+    // Solid red is drawn in the measured red ink, not pure red.
+    assert!(shown.pixels().all(|p| p.0 == [0x62, 0x20, 0x1E]));
 }

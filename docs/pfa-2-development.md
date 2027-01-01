@@ -54,9 +54,9 @@ target/release/pfa render input.png --type rgb565 --size 320x240 --fit --output 
 target/release/pfa render input.png --type jpeg --size 800x600 --output proof.jpg
 ```
 
-Use JPEG, PNG or a GIF first frame up to 10 MiB, 48 megapixels and 16,384 pixels per side. The tool defaults to center fill. Fit adds black borders. Both e-paper types produce 960,000 bytes. Their optional preview decodes the actual payload. The printed token is a diagnostic for refresh counter zero. Running the CLI never contacts a frame.
+Use JPEG, PNG or a GIF first frame up to 50 MiB, 51 megapixels and 16,384 pixels per side. The tool defaults to center fill. Fit adds black borders. Both e-paper types produce 960,000 bytes. Their optional preview decodes the actual payload. The printed token is a diagnostic for refresh counter zero. Running the CLI never contacts a frame.
 
-E-paper defaults to nominal inks and Floyd–Steinberg diffusion. Use `--nearest` to disable diffusion. An optional `--palette` takes a quoted comma-separated list of six distinct `#RRGGBB` measurements in black, white, yellow, red, blue, green order and enables Lab tone mapping. The driver codes stay fixed. HEIF/AVIF decoding, embedded color profiles, face-aware cropping, remaining adjustments and physical panel trials are pending.
+E-paper defaults to nominal inks and Floyd–Steinberg diffusion. Use `--nearest` to disable diffusion. An optional `--palette` takes a preset name (`spectra6`, `spectra6_legacy`, `boeber`, `aitjcize`) or a quoted comma-separated list of six distinct `#RRGGBB` measurements in black, white, yellow, red, blue, green order and enables Lab tone mapping. The driver codes stay fixed. HEIF/AVIF decoding, embedded color profiles, face-aware cropping, remaining adjustments and physical panel trials are pending.
 
 ## Verify locally
 

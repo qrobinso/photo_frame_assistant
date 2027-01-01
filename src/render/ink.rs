@@ -13,6 +13,31 @@ const NOMINAL: [[u8; 3]; 6] = [
     [0, 255, 0],
 ];
 
+/// Spectra 6 inks as measured by the epdoptimize project (Apache-2.0, see
+/// THIRD_PARTY_NOTICES.md). Key, label and swatches.
+pub const PRESETS: [(&str, &str, &str); 4] = [
+    (
+        "spectra6",
+        "Spectra 6",
+        "#1F2226,#B9C7C9,#C1BB1E,#62201E,#233F8E,#35563A",
+    ),
+    (
+        "spectra6_legacy",
+        "Spectra 6, brighter",
+        "#191E21,#E8E8E8,#EFDE44,#B21318,#2157BA,#125F20",
+    ),
+    (
+        "boeber",
+        "Boeber",
+        "#1F2226,#D6D6D6,#DBD529,#EA4843,#416CE1,#067406",
+    ),
+    (
+        "aitjcize",
+        "aitjcize",
+        "#020202,#BEC8C8,#CDCA00,#871300,#05409E,#27663C",
+    ),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Waveshare,
@@ -42,6 +67,7 @@ fn lab([r, g, b]: [u8; 3]) -> Lab {
 impl FromStr for Profile {
     type Err = RenderError;
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let raw = PRESETS.iter().find(|p| p.0 == raw).map_or(raw, |p| p.2);
         let mut inks = [[0; 3]; 6];
         let mut parts = raw.split(',');
         for i in 0..6 {
@@ -72,17 +98,18 @@ impl FromStr for Profile {
 }
 
 impl Profile {
-    fn map(&self, pixel: [u8; 3]) -> Color {
+    fn map(&self, pixel: Color) -> Color {
         let Some((black, white)) = self.lightness else {
-            return pixel.map(f32::from);
+            return pixel;
         };
-        if pixel == [0; 3] {
+        if pixel == [0.; 3] {
             return self.inks[0].map(f32::from);
         }
-        if pixel == [255; 3] {
+        if pixel == [255.; 3] {
             return self.inks[1].map(f32::from);
         }
-        let Lab { l, a, b, .. } = lab(pixel);
+        let [r, g, b] = pixel.map(|v| v / 255.);
+        let Lab { l, a, b, .. } = Lab::from_color(Srgb::new(r, g, b));
         let mapped = black + l * (white - black) / 100.;
         // Keep hue and lightness fixed, reducing chroma only for out-of-gamut colors.
         let convert = |scale: f32| {
@@ -105,6 +132,85 @@ impl Profile {
         }
         rgb.map(|v| v * 255.)
     }
+}
+
+const GRID: usize = 49;
+
+/// The tone mapping sampled on a colour grid, so that each pixel costs one
+/// interpolation instead of a search for the reachable chroma.
+struct Table(Vec<Color>);
+
+impl Profile {
+    fn table(&self) -> Table {
+        let level = |i: usize| (i * 255) as f32 / (GRID - 1) as f32;
+        let mut grid = Vec::with_capacity(GRID * GRID * GRID);
+        for r in 0..GRID {
+            for g in 0..GRID {
+                for b in 0..GRID {
+                    grid.push(self.map([level(r), level(g), level(b)]));
+                }
+            }
+        }
+        Table(grid)
+    }
+}
+
+impl Table {
+    #[inline]
+    fn map(&self, pixel: [u8; 3]) -> Color {
+        let split = |v: u8| {
+            let at = v as usize * (GRID - 1);
+            let cell = (at / 255).min(GRID - 2);
+            (cell, (at - cell * 255) as f32 / 255.)
+        };
+        let [(r, fr), (g, fg), (b, fb)] = pixel.map(split);
+        let base = (r * GRID + g) * GRID + b;
+        let mut out = [0.; 3];
+        for (step, weight) in [
+            (0, (1. - fr) * (1. - fg)),
+            (GRID, (1. - fr) * fg),
+            (GRID * GRID, fr * (1. - fg)),
+            (GRID * GRID + GRID, fr * fg),
+        ] {
+            let (near, far) = (self.0[base + step], self.0[base + step + 1]);
+            for c in 0..3 {
+                out[c] += weight * (near[c] * (1. - fb) + far[c] * fb);
+            }
+        }
+        out
+    }
+}
+
+/// How far a JPEG can soften a flat colour and still count as that ink.
+const SOLID: i32 = 16;
+
+fn solid_ink(pixel: [u8; 3]) -> Option<usize> {
+    NOMINAL.iter().position(|ink| {
+        let d = |c: usize| i32::from(pixel[c]) - i32::from(ink[c]);
+        d(0) * d(0) + d(1) * d(1) + d(2) * d(2) <= SOLID * SOLID
+    })
+}
+
+/// Mark strokes and hard edges, where the brightness range in a 3x3
+/// neighbourhood is too large for a photographic gradient.
+pub(super) fn line_art(image: &RgbImage) -> image::GrayImage {
+    const CONTRAST: u8 = 100;
+    let luma = image::imageops::grayscale(image);
+    let (w, h) = luma.dimensions();
+    let extremes = |x: u32, y: u32| {
+        let (mut low, mut high) = (255, 0);
+        for ny in y.saturating_sub(1)..(y + 2).min(h) {
+            for nx in x.saturating_sub(1)..(x + 2).min(w) {
+                let v = luma.get_pixel(nx, ny)[0];
+                low = low.min(v);
+                high = high.max(v);
+            }
+        }
+        high - low
+    };
+    image::GrayImage::from_fn(w, h, |x, y| {
+        image::Luma([if extremes(x, y) >= CONTRAST { 255 } else { 0 }])
+    })
 }
 
 fn nearest(pixel: Color, swatches: &[Color; 6]) -> usize {
@@ -155,10 +261,11 @@ impl Panel {
         mask: Option<&image::GrayImage>,
     ) -> Vec<u8> {
         if mask.is_some()
+            || settings.solid
             || settings.lab
             || settings.serpentine
             || settings.strength != 100
-            || matches!(settings.dither, Dither::Bayer | Dither::Atkinson)
+            || !matches!(settings.dither, Dither::FloydSteinberg | Dither::Nearest)
         {
             return self.advanced(image, profile, settings, mask);
         }
@@ -179,6 +286,11 @@ impl Panel {
         debug_assert_eq!(image.dimensions(), PANEL_SIZE);
         let codes = self.codes();
         let swatches = profile.inks.map(|rgb| rgb.map(f32::from));
+        let table = if CALIBRATED {
+            profile.table()
+        } else {
+            Table(Vec::new())
+        };
         let w = image.width() as usize;
         // One guard cell at each edge discards out-of-bounds diffusion.
         let mut current = vec![[0.; 3]; w + 2];
@@ -205,7 +317,7 @@ impl Panel {
                     }
                 }
                 let mut rgb = if CALIBRATED {
-                    profile.map(p.0)
+                    table.map(p.0)
                 } else {
                     p.0.map(f32::from)
                 };
@@ -263,6 +375,8 @@ impl Panel {
         let w = image.width() as usize;
         let mut errors = vec![[0f32; 3]; 3 * (w + 4)];
         let mut body = vec![0; w * image.height() as usize / 2];
+        let table = profile.lightness.map(|_| profile.table());
+        let kernel = settings.dither.kernel();
         let colors = profile.inks.map(|c| c.map(f32::from));
         let convert = |[r, g, b]: Color| {
             let v: Lab = Lab::from_color(Srgb::new(r / 255., g / 255., b / 255.));
@@ -277,8 +391,19 @@ impl Panel {
             let step = if reverse { -1 } else { 1 };
             for k in 0..w {
                 let x = if reverse { w - 1 - k } else { k };
-                let mut rgb = profile.map(image.get_pixel(x as u32, y as u32).0);
+                let source = image.get_pixel(x as u32, y as u32).0;
                 let at = idx(x as i32, y);
+                if settings.solid
+                    && let Some(i) = solid_ink(source)
+                {
+                    errors[at] = [0.; 3];
+                    body[(y * w + x) / 2] |= codes[i] << if x % 2 == 0 { 4 } else { 0 };
+                    continue;
+                }
+                let mut rgb = match table {
+                    Some(ref table) => table.map(source),
+                    None => source.map(f32::from),
+                };
                 let protected = mask.is_some_and(|m| m.get_pixel(x as u32, y as u32)[0] > 0);
                 let threshold = if settings.dither == Dither::Bayer {
                     let mut n = 0;
@@ -310,19 +435,8 @@ impl Panel {
                         *err += (rgb[channel] - colors[i][channel]) * weight * strength;
                     }
                 };
-                match settings.dither {
-                    Dither::FloydSteinberg => {
-                        spread(1, 0, 7. / 16.);
-                        spread(-1, 1, 3. / 16.);
-                        spread(0, 1, 5. / 16.);
-                        spread(1, 1, 1. / 16.);
-                    }
-                    Dither::Atkinson => {
-                        for (dx, dy) in [(1, 0), (2, 0), (-1, 1), (0, 1), (1, 1), (0, 2)] {
-                            spread(dx, dy, 0.125);
-                        }
-                    }
-                    _ => {}
+                for &(dx, dy, weight) in kernel {
+                    spread(dx, dy, weight);
                 }
             }
         }
@@ -360,5 +474,81 @@ mod tests {
         assert!(out.iter().all(|v| *v == out[0]));
         let plain = Panel::Seeed.advanced(&img, Profile::default(), &settings, None);
         assert_ne!(out, plain);
+    }
+
+    #[test]
+    fn presets_parse_and_the_lookup_stays_close_to_the_exact_mapping() {
+        for (name, _, _) in PRESETS {
+            let profile: Profile = name.parse().unwrap();
+            let table = profile.table();
+            let (mut worst, mut total, mut n) = (0f32, 0f32, 0f32);
+            for r in (0..=255).step_by(7) {
+                for g in (0..=255).step_by(7) {
+                    for b in (0..=255).step_by(7) {
+                        let rgb = [r as u8, g as u8, b as u8];
+                        let (a, b) = (profile.map(rgb.map(f32::from)), table.map(rgb));
+                        for c in 0..3 {
+                            let d = (a[c] - b[c]).abs();
+                            worst = worst.max(d);
+                            total += d;
+                            n += 1.;
+                        }
+                    }
+                }
+            }
+            println!("{name} worst={worst} mean={}", total / n);
+            assert!(
+                worst < 8. && total / n < 0.5,
+                "{name} {worst} {}",
+                total / n
+            );
+            assert_eq!(table.map([0; 3]), profile.inks[0].map(f32::from));
+            assert_eq!(table.map([255; 3]), profile.inks[1].map(f32::from));
+        }
+    }
+
+    #[test]
+    fn solid_ink_areas_stay_clean_beside_a_photo() {
+        // Left half flat green, right half a colour no ink matches.
+        let img = image::RgbImage::from_fn(64, 64, |x, _| {
+            image::Rgb(if x < 32 { [0, 250, 4] } else { [190, 120, 160] })
+        });
+        let profile: Profile = "spectra6".parse().unwrap();
+        for dither in [
+            Dither::FloydSteinberg,
+            Dither::Atkinson,
+            Dither::Jarvis,
+            Dither::Stucki,
+            Dither::Bayer,
+        ] {
+            let settings = Settings {
+                dither,
+                solid: true,
+                ..Default::default()
+            };
+            let out = Panel::Waveshare.encode(&img, profile, true, &settings, None);
+            for row in out.chunks(32) {
+                assert!(row[..16].iter().all(|v| *v == 0x66), "{dither:?}");
+            }
+            let inks: std::collections::HashSet<_> =
+                out.chunks(32).flat_map(|r| &r[16..]).collect();
+            assert!(inks.len() > 1, "{dither:?}");
+        }
+    }
+
+    #[test]
+    fn line_art_keeps_hard_edges_undithered() {
+        let img = image::RgbImage::from_fn(64, 64, |x, _| {
+            image::Rgb(if (30..32).contains(&x) {
+                [20; 3]
+            } else {
+                [235; 3]
+            })
+        });
+        let mask = line_art(&img);
+        for y in 0..64 {
+            assert!((29..33).all(|x| mask.get_pixel(x, y)[0] == 255));
+            assert_eq!(mask.get_pixel(10, y)[0], 0);
+        }
     }
 }

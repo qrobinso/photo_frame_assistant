@@ -16,6 +16,10 @@ fn load() -> TractResult<Model> {
         .into_optimized()?
         .into_runnable()
 }
+// 0.5 keeps a face when sqrt(cls * obj) reaches 0.6.
+fn confident(cls: f32, obj: f32) -> bool {
+    cls * obj >= 0.6 * 0.6
+}
 fn run_detector(img: &RgbImage) -> Option<(f32, f32)> {
     let model = MODEL
         .get_or_init(|| {
@@ -41,7 +45,7 @@ fn run_detector(img: &RgbImage) -> Option<(f32, f32)> {
         let obj = out[i + 3].as_slice::<f32>().ok()?;
         let bbox = out[i + 6].as_slice::<f32>().ok()?;
         for (j, (&a, &b)) in cls.iter().zip(obj).enumerate() {
-            if a * b < 0.81 {
+            if !confident(a, b) {
                 continue;
             }
             let row = j / (SIDE / stride);
@@ -93,6 +97,12 @@ pub fn crop(img: &RgbImage, cw: u32, ch: u32) -> (u32, u32) {
         );
     }
     (dx / 2, dy / 2)
+}
+#[test]
+fn faces_use_the_0_5_confidence_threshold() {
+    // 0.5 compared sqrt(cls * obj) with 0.6.
+    assert!(confident(0.65, 0.65));
+    assert!(!confident(0.55, 0.55));
 }
 #[test]
 fn bundled_model_runs() {

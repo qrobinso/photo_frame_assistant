@@ -69,7 +69,14 @@ impl Server {
             &format!("/api/next_photo?device_id={id}&type={kind}"),
         );
         assert!(headers.starts_with("http/1.1 200"), "{headers}");
-        assert!(headers.contains(&format!("x-photo-id: {photo}")));
+        // The e-paper boards get a content token. Everything else keeps numeric IDs.
+        if photo != 0 && matches!(kind, "compressed" | "epaper" | "epd") {
+            assert!(headers.contains("x-photo-id: r2-"), "{headers}");
+            let file = if photo == 7 { "red" } else { "broken" };
+            assert!(headers.contains(&format!("x-photo-filename: {file}.png")));
+        } else {
+            assert!(headers.contains(&format!("x-photo-id: {photo}")));
+        }
         assert!(headers.contains(&format!("content-length: {}", body.len())));
         assert!(!headers.contains("transfer-encoding") && !headers.contains("content-encoding"));
         (headers, body)
@@ -436,4 +443,66 @@ fn validated_profile_preview_resend_and_shuffle() {
             .unwrap();
     }
     assert_eq!(seen.len(), 3);
+}
+
+fn photo_id(headers: &str) -> String {
+    let line = headers.lines().find(|s| s.starts_with("x-photo-id: "));
+    line.unwrap().to_owned()
+}
+
+#[test]
+fn unreadable_photo_is_skipped_after_three_failures_and_returns_once_repaired() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    fixture(dir);
+    let db = Connection::open(dir.join("trial.db")).unwrap();
+    db.execute("DELETE FROM playlist_entry WHERE id=14", [])
+        .unwrap();
+    let server = Server::start(dir);
+    let url = "/api/next_photo?device_id=001&type=epaper";
+    let wake = || {
+        db.execute("UPDATE pfa_playback SET offered_ms=0", [])
+            .unwrap();
+        server.request("GET", url)
+    };
+    server.image("001", "epaper", 7);
+    for _ in 0..3 {
+        assert!(wake().0.starts_with("http/1.1 503"));
+    }
+    let (headers, body) = wake();
+    assert!(headers.starts_with("http/1.1 200"), "{headers}");
+    assert!(body.iter().all(|b| *b == 0x66));
+    RgbImage::from_pixel(3, 4, Rgb([0, 0, 255]))
+        .save(dir.join("uploads/broken.png"))
+        .unwrap();
+    assert!(wake().1.iter().all(|b| *b == 0xdd));
+
+    // With nothing readable left, keep the picture on the wall instead of
+    // replacing it with the welcome screen.
+    fs::remove_dir_all(dir.join("uploads")).unwrap();
+    for _ in 0..8 {
+        assert!(wake().0.starts_with("http/1.1 503"));
+    }
+}
+
+#[test]
+fn replaced_pixels_under_one_photo_id_change_the_token() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    fixture(dir);
+    let server = Server::start(dir);
+    let before = photo_id(&server.image("001", "epaper", 7).0);
+    assert_eq!(photo_id(&server.image("001", "epaper", 7).0), before);
+    RgbImage::from_pixel(3, 4, Rgb([0, 255, 0]))
+        .save(dir.join("uploads/red.png"))
+        .unwrap();
+    assert_ne!(photo_id(&server.image("001", "epaper", 7).0), before);
+    let resend = || server.send("POST", "/api/frames/001/resend", "{}").0;
+    assert!(resend().contains("202"));
+    let db = Connection::open(dir.join("trial.db")).unwrap();
+    db.execute("UPDATE pfa_settings SET config='{\"tokens\":false}'", [])
+        .unwrap();
+    assert!(resend().contains("409"));
+    let (headers, _) = server.request("GET", "/api/next_photo?device_id=001&type=epaper");
+    assert!(headers.contains("x-photo-id: 7"));
 }

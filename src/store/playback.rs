@@ -15,6 +15,20 @@ CREATE TABLE IF NOT EXISTS pfa_playback(
     offered_ms INTEGER NOT NULL
 );";
 
+const STATE: &str = "CREATE TABLE IF NOT EXISTS pfa_files(filename TEXT PRIMARY KEY,bytes INTEGER,digest BLOB,retired INTEGER);
+    CREATE TABLE IF NOT EXISTS pfa_edits(photo_id INTEGER REFERENCES photo(id) ON DELETE CASCADE,revision INTEGER,transform TEXT,PRIMARY KEY(photo_id,revision));
+    CREATE TABLE IF NOT EXISTS pfa_profiles(frame_id TEXT REFERENCES photo_frame(id) ON DELETE CASCADE,revision INTEGER,config TEXT NOT NULL,PRIMARY KEY(frame_id,revision));
+    CREATE TABLE IF NOT EXISTS pfa_originals(photo_id INTEGER PRIMARY KEY REFERENCES photo(id) ON DELETE CASCADE,filename TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS pfa_format(frame_id TEXT PRIMARY KEY REFERENCES photo_frame(id) ON DELETE CASCADE,kind TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS pfa_settings(frame_id TEXT PRIMARY KEY REFERENCES photo_frame(id) ON DELETE CASCADE, config TEXT NOT NULL DEFAULT '{}',revision INTEGER NOT NULL DEFAULT 0,counter INTEGER NOT NULL DEFAULT 0,pending INTEGER);
+    CREATE TABLE IF NOT EXISTS pfa_shuffle(frame_id TEXT REFERENCES photo_frame(id) ON DELETE CASCADE,entry_id INTEGER,position INTEGER,PRIMARY KEY(frame_id,position));
+    CREATE TABLE IF NOT EXISTS pfa_history(id INTEGER PRIMARY KEY,frame_id TEXT REFERENCES photo_frame(id) ON DELETE CASCADE,entry_id INTEGER);
+    CREATE INDEX IF NOT EXISTS pfa_history_frame ON pfa_history(frame_id,id);
+    CREATE VIEW IF NOT EXISTS pfa_stills AS SELECT * FROM photo WHERE lower(trim(coalesce(media_type,'photo')))!='video' AND lower(substr(filename,-4)) NOT IN ('.mov','.mp4');
+    CREATE TABLE IF NOT EXISTS pfa_unreadable(photo_id INTEGER PRIMARY KEY REFERENCES photo(id) ON DELETE CASCADE,filename TEXT,stamp TEXT,failures INTEGER,failed_at INTEGER);
+    CREATE VIEW IF NOT EXISTS pfa_playable AS SELECT * FROM pfa_stills WHERE id NOT IN
+        (SELECT photo_id FROM pfa_unreadable WHERE failures>=3 AND failed_at>unixepoch()-86400);";
+
 /// Copy with SQLite's backup API, including committed WAL pages. Never open
 /// the source for writes or replace an existing destination.
 pub fn prepare(snapshot: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
@@ -26,10 +40,14 @@ pub fn prepare(snapshot: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
         db.execute_batch("PRAGMA journal_mode=DELETE;")?;
         super::migration::validate_copy(&db)?;
         db.execute_batch(SCHEMA)?;
-        db.prepare(FRAME)?;
-        db.prepare(SELECT)?;
-        db.prepare(UPDATE)?;
-        db.prepare(EVENT)?;
+        {
+            // Serving adds these tables. Check the queries, then roll back.
+            let trial = db.unchecked_transaction()?;
+            trial.execute_batch(STATE)?;
+            for sql in [FRAME, SELECT, UPDATE, EVENT] {
+                trial.prepare(sql)?;
+            }
+        }
         let check: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
         if check != "ok" {
             return Err("SQLite integrity check failed".into());
@@ -47,17 +65,47 @@ pub fn open_trial(path: &Path) -> Result<Connection, Box<dyn Error>> {
     }
     db.busy_timeout(Duration::from_millis(250))?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS pfa_files(filename TEXT PRIMARY KEY,bytes INTEGER,digest BLOB,retired INTEGER);
-    CREATE TABLE IF NOT EXISTS pfa_edits(photo_id INTEGER REFERENCES photo(id) ON DELETE CASCADE,revision INTEGER,transform TEXT,PRIMARY KEY(photo_id,revision));
-    CREATE TABLE IF NOT EXISTS pfa_profiles(frame_id TEXT REFERENCES photo_frame(id) ON DELETE CASCADE,revision INTEGER,config TEXT NOT NULL,PRIMARY KEY(frame_id,revision));
-    CREATE TABLE IF NOT EXISTS pfa_originals(photo_id INTEGER PRIMARY KEY REFERENCES photo(id) ON DELETE CASCADE,filename TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS pfa_format(frame_id TEXT PRIMARY KEY REFERENCES photo_frame(id) ON DELETE CASCADE,kind TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS pfa_settings(frame_id TEXT PRIMARY KEY REFERENCES photo_frame(id) ON DELETE CASCADE, config TEXT NOT NULL DEFAULT '{}',revision INTEGER NOT NULL DEFAULT 0,counter INTEGER NOT NULL DEFAULT 0,pending INTEGER);
-    CREATE TABLE IF NOT EXISTS pfa_shuffle(frame_id TEXT REFERENCES photo_frame(id) ON DELETE CASCADE,entry_id INTEGER,position INTEGER,PRIMARY KEY(frame_id,position));
-    CREATE TABLE IF NOT EXISTS pfa_history(id INTEGER PRIMARY KEY,frame_id TEXT REFERENCES photo_frame(id) ON DELETE CASCADE,entry_id INTEGER);
-    CREATE INDEX IF NOT EXISTS pfa_history_frame ON pfa_history(frame_id,id);
-    CREATE VIEW IF NOT EXISTS pfa_stills AS SELECT * FROM photo WHERE lower(trim(coalesce(media_type,'photo')))!='video' AND lower(substr(filename,-4)) NOT IN ('.mov','.mp4');")?;
+    db.execute_batch(STATE)?;
     Ok(db)
+}
+
+fn stamp(uploads: &Path, file: &str) -> String {
+    std::fs::symlink_metadata(uploads.join(file))
+        .and_then(|m| Ok(format!("{}:{:?}", m.len(), m.modified()?)))
+        .unwrap_or_else(|_| "missing".into())
+}
+
+/// Count a failed render. After three for one version of the file, playback
+/// skips the photo and retries it once a day. Returns true when that starts.
+pub fn failed(db: &Connection, uploads: &Path, photo: i64, file: &str) -> rusqlite::Result<bool> {
+    let failures: i64 = db.query_row(
+        "INSERT INTO pfa_unreadable VALUES(?1,?2,?3,1,unixepoch())
+        ON CONFLICT(photo_id) DO UPDATE SET failures=failures+1,failed_at=excluded.failed_at,
+        filename=excluded.filename,stamp=excluded.stamp RETURNING failures",
+        params![photo, file, stamp(uploads, file)],
+        |r| r.get(0),
+    )?;
+    Ok(failures == 3)
+}
+
+/// Forget failures of files that were since repaired, replaced or restored.
+pub fn forgive_changed(db: &Connection, uploads: &Path) -> rusqlite::Result<()> {
+    let rows = db
+        .prepare_cached("SELECT photo_id,filename,stamp FROM pfa_unreadable")?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (photo, file, old) in rows {
+        if stamp(uploads, &file) != old {
+            db.execute("DELETE FROM pfa_unreadable WHERE photo_id=?1", [photo])?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -109,14 +157,16 @@ pub struct Selection {
 // Distinct membership IDs preserve intentional repeats of one photo.
 const SELECT: &str = "SELECT e.id,p.id,p.filename,
     CASE WHEN ?4 THEN p.landscape_version ELSE p.portrait_version END
-    FROM playlist_entry e JOIN photo p ON p.id=e.photo_id
+    FROM playlist_entry e JOIN pfa_playable p ON p.id=e.photo_id
     WHERE e.playlist_id=?1 AND (e.\"order\",e.id)>=(?2,?3)
     AND (e.id IS NOT ?5)
-    AND lower(trim(coalesce(p.media_type,'photo'))) != 'video'
-    AND lower(substr(p.filename,-4)) NOT IN ('.mp4','.mov')
     ORDER BY e.\"order\",e.id LIMIT 1";
 
 impl Frame {
+    pub fn has_photos(&self, db: &Connection) -> rusqlite::Result<bool> {
+        db.prepare_cached("SELECT 1 FROM playlist_entry e JOIN pfa_stills p ON p.id=e.photo_id WHERE e.playlist_id=?1 LIMIT 1")?
+            .exists([self.playlist])
+    }
     pub fn select(&self, db: &Connection, now: i64) -> rusqlite::Result<Option<Selection>> {
         let Some(playlist) = self.playlist else {
             return Ok(None);
@@ -134,7 +184,7 @@ impl Frame {
             .flatten();
         let by_id = |entry: i64, replay: bool| {
             db.query_row("SELECT p.id,p.filename,CASE WHEN ?3 THEN p.landscape_version ELSE p.portrait_version END
-            FROM playlist_entry e JOIN pfa_stills p ON p.id=e.photo_id WHERE e.playlist_id=?1 AND e.id=?2",params![playlist,entry,self.landscape],|r|Ok(Selection{entry,photo:r.get(0)?,filename:r.get(1)?,variant:r.get(2)?,replay})).optional()
+            FROM playlist_entry e JOIN pfa_playable p ON p.id=e.photo_id WHERE e.playlist_id=?1 AND e.id=?2",params![playlist,entry,self.landscape],|r|Ok(Selection{entry,photo:r.get(0)?,filename:r.get(1)?,variant:r.get(2)?,replay})).optional()
         };
         if let Some(entry) = pending
             && let Some(target) = by_id(entry, false)?
@@ -149,11 +199,11 @@ impl Frame {
                 return Ok(Some(current));
             }
             let first = || {
-                db.query_row("SELECT s.entry_id FROM pfa_shuffle s JOIN playlist_entry e ON e.id=s.entry_id JOIN pfa_stills p ON p.id=e.photo_id WHERE s.frame_id=?1 AND e.playlist_id=?2 ORDER BY s.position LIMIT 1",params![self.id,playlist],|r|r.get::<_,i64>(0)).optional()
+                db.query_row("SELECT s.entry_id FROM pfa_shuffle s JOIN playlist_entry e ON e.id=s.entry_id JOIN pfa_playable p ON p.id=e.photo_id WHERE s.frame_id=?1 AND e.playlist_id=?2 ORDER BY s.position LIMIT 1",params![self.id,playlist],|r|r.get::<_,i64>(0)).optional()
             };
             if first()?.is_none() {
                 use rand::seq::SliceRandom;
-                let mut ids=db.prepare("SELECT e.id,p.id FROM playlist_entry e JOIN pfa_stills p ON p.id=e.photo_id WHERE e.playlist_id=?1 ORDER BY e.id")?.query_map([playlist],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
+                let mut ids=db.prepare("SELECT e.id,p.id FROM playlist_entry e JOIN pfa_playable p ON p.id=e.photo_id WHERE e.playlist_id=?1 ORDER BY e.id")?.query_map([playlist],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
                 if ids.is_empty() {
                     return Ok(None);
                 }
@@ -257,6 +307,10 @@ pub fn offer(
         )?;
         tx.execute("DELETE FROM pfa_history WHERE frame_id=?1 AND id <= (SELECT id FROM pfa_history WHERE frame_id=?1 ORDER BY id DESC LIMIT 1 OFFSET 32)",[id])?;
         tx.execute(UPDATE, params![selection.photo, ms, id])?;
+        tx.execute(
+            "DELETE FROM pfa_unreadable WHERE photo_id=?1",
+            [selection.photo],
+        )?;
         tx.execute(EVENT, params![id, ms, selection.photo])?;
     }
     tx.commit()?;

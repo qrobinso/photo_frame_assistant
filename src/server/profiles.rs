@@ -53,7 +53,16 @@ impl Recipe {
         }
         Ok(recipe)
     }
-    fn apply(&mut self, patch: &Value) -> bool {
+    /// Name the image by its content, so that a board repaints when pixels
+    /// change under one photo ID and sleeps through identical ones.
+    pub fn tokens(&self) -> bool {
+        self.config["tokens"] != false
+    }
+    pub fn save(&self, db: &Connection, id: &str) -> rusqlite::Result<()> {
+        db.execute("INSERT INTO pfa_settings(frame_id,config,revision) VALUES(?1,?2,1) ON CONFLICT(frame_id) DO UPDATE SET config=excluded.config,revision=revision+1",params![id,self.config.to_string()])?;
+        Ok(())
+    }
+    pub fn apply(&mut self, patch: &Value) -> bool {
         let Some(fields) = patch.as_object() else {
             return false;
         };
@@ -79,8 +88,10 @@ impl Recipe {
             false
         }
     }
+    /// Options saved without a board type fit both, as they share one panel.
     pub fn matches(&self, output: Format) -> bool {
         match output {
+            Format::Packed(..) if self.config["type"].is_null() => true,
             Format::Packed(crate::render::Panel::Waveshare, _) => {
                 self.config["type"] == "compressed"
             }
@@ -106,10 +117,10 @@ impl Worker {
         let mut recipe = Recipe::load(&self.db, id)?;
         let invalid = || StatusCode::UNPROCESSABLE_ENTITY.into_response();
         if action == "resend" {
-            if recipe.config["tokens"] != true {
+            if !recipe.tokens() {
                 return Ok(StatusCode::CONFLICT.into_response());
             }
-            let changed=self.db.execute("UPDATE pfa_settings SET counter=counter+1,pending=(SELECT entry_id FROM pfa_playback WHERE frame_id=?1) WHERE frame_id=?1 AND EXISTS(SELECT 1 FROM pfa_playback c JOIN playlist_entry e ON e.id=c.entry_id JOIN pfa_stills p ON p.id=e.photo_id WHERE c.frame_id=?1 AND e.playlist_id=?2)",params![id,frame.playlist])?;
+            let changed=self.db.execute("INSERT INTO pfa_settings(frame_id,counter,pending) SELECT ?1,1,c.entry_id FROM pfa_playback c JOIN playlist_entry e ON e.id=c.entry_id JOIN pfa_stills p ON p.id=e.photo_id WHERE c.frame_id=?1 AND e.playlist_id=?2 ON CONFLICT(frame_id) DO UPDATE SET counter=counter+1,pending=excluded.pending",params![id,frame.playlist])?;
             return Ok(if changed == 1 {
                 StatusCode::ACCEPTED
             } else {

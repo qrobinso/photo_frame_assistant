@@ -959,12 +959,7 @@ function updateColorPreview() {
 
 // Preview
 function previewFrameSettings() {
-    const params = new URLSearchParams({
-        contrast_factor: document.getElementById('contrastFactor').value,
-        saturation: document.getElementById('saturation').value,
-        blue_adjustment: document.getElementById('blueAdjustment').value,
-        padding: document.getElementById('padding').value,
-    });
+    const params = new URLSearchParams(new FormData(document.getElementById('settingsForm')));
     window.open(`/frames/{{ frame.id }}/preview?${params}`, '_blank');
 }
 

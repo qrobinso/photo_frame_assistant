@@ -102,6 +102,8 @@ pub(super) struct Task {
     file: Option<Vec<u8>>,
     reply: oneshot::Sender<Response>,
 }
+/// A full-size upload after base64, with room for the JSON around it.
+pub(super) const MAX_BODY: usize = crate::render::MAX_BYTES / 3 * 4 + 1024 * 1024;
 type Queue = mpsc::Sender<Task>;
 pub(super) fn start(
     path: &Path,
@@ -183,7 +185,7 @@ pub(super) async fn dispatch(
         || content.starts_with("application/x-www-form-urlencoded")
     {
         let json_body = content.starts_with("application/json");
-        let b = axum::body::to_bytes(req.into_body(), 15 * 1024 * 1024)
+        let b = axum::body::to_bytes(req.into_body(), MAX_BODY)
             .await
             .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
         if !b.is_empty() {

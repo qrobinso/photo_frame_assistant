@@ -157,6 +157,7 @@ static VIEWS: LazyLock<Environment<'static>> = LazyLock::new(|| {
         "partials/settings/frame_general",
         "partials/settings/frame_sleep",
         "partials/settings/frame_display",
+        "partials/settings/frame_panel",
         "partials/integrations/mqtt"
     );
     env
@@ -286,7 +287,14 @@ pub fn show(db: &Connection, root: &Path, path: &[&str], d: &Value) -> Result<Re
             }
             ctx["frame"] = f;
             match path.last() {
-                Some(&"settings") => "edit_settings",
+                Some(&"settings") => {
+                    let recipe = crate::server::profiles::Recipe::load(db, key)?;
+                    ctx["render"] = json!(recipe.settings);
+                    ctx["palettes"] = json!(
+                        crate::render::PRESETS.map(|(id, label, _)| json!({"id":id,"label":label}))
+                    );
+                    "edit_settings"
+                }
                 Some(&"playlist") => {
                     editor(db, &mut ctx, items)?;
                     "edit_playlist"

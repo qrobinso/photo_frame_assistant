@@ -68,6 +68,8 @@
             </div>
         </div>
 
+        {% if palettes and frame.type != 'virtual' %}{% include 'partials/settings/frame_panel.html' %}{% endif %}
+
         <div class="form-group" style="margin-top: 1.5rem;">
             <label for="colorMap" class="form-label">
                 Color Palette

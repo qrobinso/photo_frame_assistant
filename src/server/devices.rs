@@ -5,6 +5,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use chrono::Timelike;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -107,6 +108,17 @@ pub fn diagnostic(db: &Connection, data: &Value) -> Result<Response, DeliveryErr
     Ok(Json(json!({"message":"Diagnostic info updated"})).into_response())
 }
 
+// Aim for local multiples of the interval. If one is almost due, the board's
+// clock ran fast and it just woke for it, so wait for the one after.
+fn snap(base: f64, minute: f64) -> f64 {
+    if base < 60. {
+        return base;
+    }
+    let step = (base / 60.).round() * 60.;
+    let wait = step - minute.rem_euclid(step);
+    if wait < step / 10. { wait + step } else { wait }
+}
+
 // Hours are UTC. Check the present and the next normal wake, including a
 // window that crosses midnight. A wake already at the end is allowed.
 fn interval(base: f64, start: Option<i32>, end: Option<i32>, minute: f64) -> (f64, &'static str) {
@@ -147,12 +159,17 @@ pub fn settings(db: &mut Connection, id: &str) -> Result<Response, DeliveryError
     let result=tx.query_row("SELECT coalesce(sleep_interval,5),coalesce(deep_sleep_enabled,0),
         deep_sleep_start,deep_sleep_end,orientation,coalesce(shuffle_enabled,0),current_photo_id,
         coalesce(contrast_factor,1),coalesce(saturation,100),coalesce(blue_adjustment,0),
-        strftime('%Y-%m-%d %H:%M:%S UTC',?2/1000,'unixepoch') FROM photo_frame WHERE id=?1",
+        strftime('%Y-%m-%d %H:%M:%S UTC',?2/1000,'unixepoch'),coalesce(snap_to_hour,0) FROM photo_frame WHERE id=?1",
         params![id,now],|r|{
             let enabled=r.get::<_,bool>(1)?;
             let start=r.get::<_,Option<i32>>(2)?;
             let end=r.get::<_,Option<i32>>(3)?;
-            let (sleep,reason)=interval(r.get(0)?,start.filter(|_|enabled),end,(now%86_400_000) as f64/60_000.);
+            let mut base=r.get(0)?;
+            if r.get::<_,bool>(11)? {
+                let local=chrono::DateTime::from_timestamp_millis(now).unwrap_or_default().with_timezone(&super::web::system::timezone());
+                base=snap(base,f64::from(local.num_seconds_from_midnight())/60.);
+            }
+            let (sleep,reason)=interval(base,start.filter(|_|enabled),end,(now%86_400_000) as f64/60_000.);
             Ok((sleep,json!({
                 "sleep_interval":sleep,"sleep_reason":reason,"next_sync":null,
                 "orientation":r.get::<_,Option<String>>(4)?,"shuffle_enabled":r.get::<_,bool>(5)?,
@@ -180,7 +197,16 @@ pub fn settings(db: &mut Connection, id: &str) -> Result<Response, DeliveryError
 
 #[cfg(test)]
 mod tests {
-    use super::interval;
+    use super::{interval, snap};
+    #[test]
+    fn snapping_lands_on_the_hour_without_a_double_wake() {
+        assert_eq!(snap(60., 19. * 60. + 7.), 53.);
+        assert_eq!(snap(180., 10. * 60.), 120.);
+        assert_eq!(snap(60., 20. * 60.), 60.);
+        // A clock that ran two minutes fast must not wake again at 20:00.
+        assert_eq!(snap(60., 19. * 60. + 58.), 62.);
+        assert_eq!(snap(30., 607.), 30.);
+    }
     #[test]
     fn midnight_and_next_wake_use_utc_minutes() {
         let sleep = |minute| interval(30., Some(22), Some(6), minute).0;

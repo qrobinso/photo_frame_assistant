@@ -1,5 +1,8 @@
 use super::*;
-use crate::server::now_ms;
+use crate::{
+    render::{self, Output, Panel, Profile},
+    server::{now_ms, profiles::Recipe},
+};
 pub fn list(db: &Connection) -> Result<Vec<Value>> {
     let mut frames = rows(
         db,
@@ -140,6 +143,33 @@ fn appearance(d: &Value, mut settings: crate::render::Settings) -> Result<crate:
     settings.padding = number(d, "padding", settings.padding.into())? as u32;
     settings.validate().map_err(|_| INVALID)?;
     Ok(settings)
+}
+/// Panel options from the settings page or its preview. The marker field lets
+/// any other client save the form without resetting them.
+fn panel_options(d: &Value) -> Result<Value> {
+    if d.get("render_options").is_none() {
+        return Ok(json!({}));
+    }
+    let on = |key: &str| d[key] == "on" || d[key] == true;
+    Ok(json!({
+        "palette":d["palette"].as_str().filter(|s| !s.is_empty()),
+        "dither":d["dither"].as_str().unwrap_or("floyd_steinberg"),
+        "strength":number(d, "strength", 100.)? as i64,
+        "exposure":number(d, "exposure", 0.)? as i64,
+        "s_curve":number(d, "s_curve", 0.)? as i64,
+        "serpentine":on("serpentine"),
+        "lab":on("lab"),
+        "solid":on("solid"),
+        "line_art":on("line_art"),
+    }))
+}
+fn save_options(db: &Connection, key: &str, options: &Value) -> Result<()> {
+    let mut recipe = Recipe::load(db, key)?;
+    if !recipe.apply(options) {
+        return Err(INVALID);
+    }
+    recipe.save(db, key)?;
+    Ok(())
 }
 fn get(db: &Connection, key: &str) -> Result<Value> {
     list(db)?
@@ -314,8 +344,42 @@ pub fn handle(w: &Worker, m: &str, path: &[&str], d: &Value) -> Result<Response>
                 .or_else(|| items.first()?["filename"].as_str())
                 .ok_or(MISSING)?;
             let bytes = library::read(&w.uploads, source)?;
-            let recipe = super::super::profiles::Recipe::load(db, key)?;
+            let mut recipe = Recipe::load(db, key)?;
+            if !recipe.apply(&panel_options(d)?) {
+                return Err(INVALID);
+            }
             let opts = appearance(d, recipe.settings)?;
+            let epaper = db
+                .prepare_cached("SELECT 1 FROM pfa_format WHERE frame_id=? AND kind IN('compressed','epaper','epd')")?
+                .exists([key])?;
+            if epaper {
+                // What the panel will show. Uncalibrated output is also drawn
+                // in real ink colours, to make the comparison honest.
+                let inks: Profile = opts
+                    .palette
+                    .as_deref()
+                    .unwrap_or("spectra6")
+                    .parse()
+                    .map_err(|_| INVALID)?;
+                let output = Output::Packed {
+                    panel: Panel::Seeed,
+                    landscape: f["orientation"] == "landscape",
+                    profile: Profile::default(),
+                    dither: true,
+                };
+                let layout = if opts.fit {
+                    render::Layout::Fit
+                } else {
+                    render::Layout::Fill
+                };
+                let shown = render::render_with(&bytes, output, layout, &opts)
+                    .and_then(|a| a.preview_in(inks))
+                    .map_err(|_| INVALID)?;
+                let mut png = std::io::Cursor::new(Vec::new());
+                shown.write_to(&mut png, image::ImageFormat::Png)?;
+                let headers = [("content-type", "image/png"), ("cache-control", "no-store")];
+                return Ok((headers, png.into_inner()).into_response());
+            }
             let size = if f["orientation"] == "landscape" {
                 (640, 480)
             } else {
@@ -367,6 +431,10 @@ pub fn handle(w: &Worker, m: &str, path: &[&str], d: &Value) -> Result<Response>
             };
             db.execute("UPDATE photo_frame SET name=?,sleep_interval=?,orientation=?,shuffle_enabled=?,snap_to_hour=?,deep_sleep_enabled=?,deep_sleep_start=?,deep_sleep_end=?,contrast_factor=?,saturation=?,blue_adjustment=?,padding=?,overshoot_guard_enabled=? WHERE id=?",params![name(&d["name"])?,sleep(d)?,orientation,on("shuffle_enabled"),on("snap_to_hour"),on("deep_sleep_enabled"),hour("deep_sleep_start")?,hour("deep_sleep_end")?,opts.contrast_factor,opts.saturation,opts.blue_adjustment,opts.padding,on("overshoot_guard_enabled"),key])?;
             db.execute("UPDATE pfa_settings SET config=json_remove(config,'$.contrast_factor','$.saturation','$.blue_adjustment','$.padding','$.overshoot_guard_enabled'),revision=revision+1 WHERE frame_id=?",[key])?;
+            let options = panel_options(d)?;
+            if options != json!({}) {
+                save_options(db, key, &options)?;
+            }
             db.execute("DELETE FROM pfa_shuffle WHERE frame_id=?", [key])?;
             if d.get("playlist_id").is_some() {
                 let _ = albums::assign(db, key, id(&d["playlist_id"]).ok())?;
@@ -419,6 +487,20 @@ pub fn handle(w: &Worker, m: &str, path: &[&str], d: &Value) -> Result<Response>
             get(db, other)?;
             const FIELDS: &str = "sleep_interval,orientation,shuffle_enabled,snap_to_hour,deep_sleep_enabled,deep_sleep_start,deep_sleep_end,contrast_factor,saturation,blue_adjustment,padding,overshoot_guard_enabled";
             db.execute(&format!("UPDATE photo_frame SET ({FIELDS})=(SELECT {FIELDS} FROM photo_frame WHERE id=?) WHERE id=?"),params![other,key])?;
+            let mut options = Recipe::load(db, other)?.config;
+            let current = Recipe::load(db, key)?.config;
+            // These describe the board itself, not how its pictures look.
+            for field in ["type", "tokens"] {
+                options.as_object_mut().ok_or(INVALID)?.remove(field);
+                if let Some(v) = current.get(field) {
+                    options[field] = v.clone();
+                }
+            }
+            db.execute(
+                "UPDATE pfa_settings SET config='{}' WHERE frame_id=?",
+                [key],
+            )?;
+            save_options(db, key, &options)?;
             db.execute("DELETE FROM pfa_shuffle WHERE frame_id=?", [key])?;
             success()
         }

@@ -4,7 +4,7 @@ mod color;
 mod faces;
 mod ink;
 mod options;
-pub use ink::{Panel, Profile};
+pub use ink::{PRESETS, Panel, Profile};
 pub use options::{Dither, Settings};
 
 use fast_image_resize::{
@@ -18,9 +18,12 @@ use sha2::{Digest, Sha256};
 use std::io::Cursor;
 use thiserror::Error;
 
-pub const RENDERER_VERSION: u32 = 3;
-pub const MAX_BYTES: usize = 10 * 1024 * 1024;
-const MAX_PIXELS: u64 = 48_000_000;
+pub const RENDERER_VERSION: u32 = 4;
+/// The largest upload limit that 0.5 offered.
+pub const MAX_MIB: usize = 50;
+pub const MAX_BYTES: usize = MAX_MIB * 1024 * 1024;
+// "48 MP" phones save 8064x6048 and "50 MP" ones 8160x6120.
+const MAX_PIXELS: u64 = 51_000_000;
 const PANEL_SIZE: (u32, u32) = (1200, 1600);
 
 #[derive(Debug, Error)]
@@ -29,12 +32,14 @@ pub enum RenderError {
     Color,
     #[error("unsupported HEIF or AVIF container")]
     Container,
-    #[error("input exceeds 10 MiB")]
+    #[error("input exceeds 50 MiB")]
     TooLarge,
-    #[error("invalid or excessive dimensions (maximum 48 MP, 16384 per side)")]
+    #[error("invalid or excessive dimensions (maximum 51 MP, 16384 per side)")]
     Dimensions,
     #[error("expected six distinct #RRGGBB swatches, black darker than white")]
     Profile,
+    #[error("image setting out of range")]
+    Settings,
     #[error("invalid frame length or ink code")]
     InvalidFrame,
     #[error(transparent)]
@@ -107,15 +112,20 @@ pub fn token(panel: Panel, hash: [u8; 32], counter: u64) -> String {
 impl Artifact {
     /// Decode the actual wire payload, then return to the viewer's orientation.
     pub fn preview(&self) -> Result<RgbImage, RenderError> {
+        let inks = match self.output {
+            Output::Packed { profile, .. } => profile,
+            _ => Profile::default(),
+        };
+        self.preview_in(inks)
+    }
+    /// Show an e-paper body in the given ink colours, whatever it was dithered for.
+    pub fn preview_in(&self, inks: Profile) -> Result<RgbImage, RenderError> {
         let (w, h) = self.size;
         Ok(match self.output {
             Output::Packed {
-                panel,
-                landscape,
-                profile,
-                ..
+                panel, landscape, ..
             } => {
-                let image = panel.decode(&self.body, profile)?;
+                let image = panel.decode(&self.body, inks)?;
                 if landscape {
                     imageops::rotate90(&image)
                 } else {
@@ -290,6 +300,16 @@ pub(crate) fn render_masked(
                     canvas
                 }
             });
+            let mask = match (settings.line_art, mask) {
+                (true, None) => Some(ink::line_art(&native)),
+                (true, Some(mut glyphs)) => {
+                    for (g, edge) in glyphs.iter_mut().zip(ink::line_art(&native).iter()) {
+                        *g |= edge;
+                    }
+                    Some(glyphs)
+                }
+                (false, mask) => mask,
+            };
             panel.encode(&native, profile, dither, settings, mask.as_ref())
         }
         Output::Rgb565(..) => image
