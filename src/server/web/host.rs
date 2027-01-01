@@ -399,10 +399,45 @@ fn finish(
     tx.commit()?;
     Ok(())
 }
+/// Whether every frame showing this photo is asleep for a while yet. Running
+/// just before the first one wakes gives it fresh content and skips the runs
+/// nobody would see. Keep the plain schedule whenever the wake is uncertain.
+fn asleep(db: &Connection, photo: &Value, minute: i64) -> Result<bool> {
+    const LEAD: f64 = 90.; // Fetch, render and pre-render.
+    let now = minute * 60;
+    let mut found = false;
+    for f in rows(
+        db,
+        "SELECT f.frame_type,unixepoch(f.last_wake_time) last,unixepoch(f.next_wake_time) next,w.drift
+         FROM photo_frame f LEFT JOIN pfa_wake w ON w.frame_id=f.id
+         WHERE f.playlist_id IN (SELECT playlist_id FROM playlist_entry WHERE photo_id=?)",
+        [photo.as_i64()],
+    )? {
+        if f["frame_type"] == "virtual" {
+            return Ok(false);
+        }
+        let Some(next) = f["next"].as_i64() else {
+            continue; // Never connected.
+        };
+        if now - next > 86_400 {
+            continue; // Gone.
+        }
+        let (Some(last), Some(drift)) = (f["last"].as_i64(), f["drift"].as_f64()) else {
+            return Ok(false);
+        };
+        // This check runs once a minute, so open on the last one before.
+        let opens = next as f64 - drift * (next - last) as f64 - LEAD;
+        if (now + 60) as f64 >= opens {
+            return Ok(false);
+        }
+        found = true;
+    }
+    Ok(found)
+}
 fn schedule(db: &Connection, minute: i64, zone: chrono_tz::Tz) -> Result<()> {
     for row in rows(
         db,
-        "SELECT i.id,i.cron,i.plugin_id,s.minute FROM plugin_instance i LEFT JOIN pfa_schedule s ON s.instance_id=i.id WHERE i.enabled=1 AND coalesce(s.retry_at,0)<=unixepoch()",
+        "SELECT i.id,i.cron,i.plugin_id,i.photo_id,s.minute FROM plugin_instance i LEFT JOIN pfa_schedule s ON s.instance_id=i.id WHERE i.enabled=1 AND coalesce(s.retry_at,0)<=unixepoch()",
         [],
     )? {
         if schema(name(&row["plugin_id"])?).is_none() {
@@ -419,6 +454,16 @@ fn schedule(db: &Connection, minute: i64, zone: chrono_tz::Tz) -> Result<()> {
             chrono::DateTime::from_timestamp(*t * 60, 0).is_some_and(|n| cron.matches(n, zone))
         });
         let i = id(&row["id"])?;
+        if let Some(t) = due
+            && t > minute - 720
+            && asleep(db, &row["photo_id"], minute)?
+        {
+            // Leave it due. A new instance has no starting point to keep.
+            if row["minute"].is_null() {
+                db.execute("INSERT INTO pfa_schedule(instance_id,minute) VALUES(?,?) ON CONFLICT(instance_id) DO UPDATE SET minute=excluded.minute",params![i,t-1])?;
+            }
+            continue;
+        }
         let tx = db.unchecked_transaction()?;
         if let Some(t) = due {
             enqueue(db, i, Some(t))?;
@@ -499,13 +544,75 @@ mod tests {
     #[test]
     fn plugins_removed_since_0_5_are_never_scheduled() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE plugin_instance(id INTEGER PRIMARY KEY,plugin_id TEXT,cron TEXT,enabled INTEGER);
+        db.execute_batch("CREATE TABLE plugin_instance(id INTEGER PRIMARY KEY,plugin_id TEXT,cron TEXT,enabled INTEGER,photo_id INTEGER);
             CREATE TABLE pfa_runs(instance_id INTEGER PRIMARY KEY,minute INTEGER,started INTEGER);
             CREATE TABLE pfa_schedule(instance_id INTEGER PRIMARY KEY,minute INTEGER,retry_at INTEGER,failures INTEGER DEFAULT 0);
-            INSERT INTO plugin_instance VALUES(1,'immich','* * * * *',1),(2,'clock','* * * * *',1);")
+            INSERT INTO plugin_instance VALUES(1,'immich','* * * * *',1,1),(2,'clock','* * * * *',1,2);")
         .unwrap();
+        db.execute_batch(FRAMES).unwrap();
         schedule(&db, Utc::now().timestamp() / 60, chrono_tz::UTC).unwrap();
         let queued = rows(&db, "SELECT instance_id FROM pfa_runs", []).unwrap();
         assert_eq!(queued, [json!({"instance_id":2})]);
+    }
+
+    const FRAMES: &str = "CREATE TABLE photo_frame(id TEXT,playlist_id INTEGER,frame_type TEXT,last_wake_time TEXT,next_wake_time TEXT);
+        CREATE TABLE playlist_entry(playlist_id INTEGER,photo_id INTEGER);
+        CREATE TABLE pfa_wake(frame_id TEXT PRIMARY KEY,drift REAL);";
+
+    /// Minutes at which an every-`cron` clock runs during `span`, with a frame
+    /// that slept at minute 0 and is due at minute `wake`.
+    fn runs(cron: &str, wake: i64, span: i64, extra: &str) -> Vec<i64> {
+        const START: i64 = 28_000_040; // 20 minutes past an hour
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(FRAMES).unwrap();
+        db.execute_batch("CREATE TABLE plugin_instance(id INTEGER PRIMARY KEY,plugin_id TEXT,cron TEXT,enabled INTEGER,photo_id INTEGER);
+            CREATE TABLE pfa_runs(instance_id INTEGER PRIMARY KEY,minute INTEGER,started INTEGER);
+            CREATE TABLE pfa_schedule(instance_id INTEGER PRIMARY KEY,minute INTEGER,retry_at INTEGER,failures INTEGER DEFAULT 0);
+            INSERT INTO playlist_entry VALUES(1,7);
+            INSERT INTO pfa_wake VALUES('a',0);")
+        .unwrap();
+        db.execute(
+            "INSERT INTO plugin_instance VALUES(1,'clock',?,1,7)",
+            [cron],
+        )
+        .unwrap();
+        db.execute("INSERT INTO photo_frame VALUES('a',1,'physical',datetime(?1*60,'unixepoch'),datetime((?1+?2)*60,'unixepoch'))", [START, wake]).unwrap();
+        db.execute_batch(extra).unwrap();
+        (1..=span)
+            .filter(|m| {
+                schedule(&db, START + m, chrono_tz::UTC).unwrap();
+                db.execute("DELETE FROM pfa_runs", []).unwrap() > 0
+            })
+            .collect()
+    }
+    #[test]
+    fn due_plugins_wait_until_just_before_a_sleeping_frame_wakes() {
+        assert_eq!(runs("* * * * *", 30, 30, ""), [28, 29, 30]);
+        // Due at minute 40, kept until the wake at minute 60.
+        assert_eq!(runs("0 * * * *", 60, 60, ""), [58]);
+        // Nothing new is due before this wake.
+        assert!(runs("0 * * * *", 30, 30, "").is_empty());
+        // This board's clock gains 5%, so it arrives 6 minutes early.
+        assert_eq!(
+            runs("0 * * * *", 120, 120, "UPDATE pfa_wake SET drift=.05"),
+            [112]
+        );
+        // The earliest of several frames decides.
+        let two = "INSERT INTO photo_frame SELECT 'b',1,'physical',last_wake_time,datetime(next_wake_time,'-10 minutes') FROM photo_frame; INSERT INTO pfa_wake VALUES('b',0);";
+        assert_eq!(runs("0 * * * *", 60, 49, two), [48]);
+        // Due at minute 40. No sleep holds a run for more than 12 hours.
+        assert_eq!(runs("0 12 * * *", 5000, 1440, ""), [760]);
+    }
+    #[test]
+    fn plugins_keep_their_schedule_without_a_wake_to_aim_for() {
+        let all = |extra| assert_eq!(runs("* * * * *", 30, 5, extra), [1, 2, 3, 4, 5], "{extra}");
+        all("DELETE FROM playlist_entry"); // Gallery only.
+        all("UPDATE photo_frame SET frame_type='virtual'");
+        all("DELETE FROM pfa_wake"); // No timed wake measured yet.
+        all("UPDATE photo_frame SET next_wake_time=last_wake_time"); // Overdue.
+        all("UPDATE photo_frame SET next_wake_time=NULL");
+        // A frame that left days ago does not stop the saving for another.
+        let gone = "INSERT INTO photo_frame VALUES('old',1,'physical','2020-01-01','2020-01-02')";
+        assert!(runs("* * * * *", 30, 5, gone).is_empty());
     }
 }

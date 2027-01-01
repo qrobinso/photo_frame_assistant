@@ -20,7 +20,7 @@ fn load() -> TractResult<Model> {
 fn confident(cls: f32, obj: f32) -> bool {
     cls * obj >= 0.6 * 0.6
 }
-fn run_detector(img: &RgbImage) -> Option<(f32, f32)> {
+fn run_detector(img: &RgbImage, small: &RgbImage) -> Option<(f32, f32)> {
     let model = MODEL
         .get_or_init(|| {
             load()
@@ -29,9 +29,6 @@ fn run_detector(img: &RgbImage) -> Option<(f32, f32)> {
         })
         .as_ref()?;
     let scale = SIDE as f32 / img.width().max(img.height()) as f32;
-    let w = ((img.width() as f32 * scale).round() as u32).clamp(1, SIDE as u32);
-    let h = ((img.height() as f32 * scale).round() as u32).clamp(1, SIDE as u32);
-    let small = image::imageops::thumbnail(img, w, h);
     let mut input = tract_ndarray::Array4::<f32>::zeros((1, 3, SIDE, SIDE));
     for (x, y, p) in small.enumerate_pixels() {
         for c in 0..3 {
@@ -72,14 +69,19 @@ fn infer(img: &RgbImage) -> Option<(f32, f32)> {
     use std::{collections::VecDeque, sync::Mutex};
     type Hit = ([u8; 32], Option<(f32, f32)>);
     static RECENT: Mutex<VecDeque<Hit>> = Mutex::new(VecDeque::new());
+    let scale = SIDE as f32 / img.width().max(img.height()) as f32;
+    let side = |n: u32| ((n as f32 * scale).round() as u32).clamp(1, SIDE as u32);
+    let small = image::imageops::thumbnail(img, side(img.width()), side(img.height()));
+    // The detector sees only the thumbnail and the original size.
     let mut digest = Sha256::new();
     digest.update(img.width().to_be_bytes());
-    digest.update(img.as_raw());
+    digest.update(img.height().to_be_bytes());
+    digest.update(small.as_raw());
     let key = digest.finalize().into();
     if let Some((_, point)) = RECENT.lock().ok()?.iter().find(|v| v.0 == key) {
         return *point;
     }
-    let point = run_detector(img);
+    let point = run_detector(img, &small);
     let mut cache = RECENT.lock().ok()?;
     cache.push_front((key, point));
     cache.truncate(128);

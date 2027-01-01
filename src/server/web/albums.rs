@@ -129,6 +129,45 @@ pub fn add(
         json!({"success":true,"added_count":added.len(),"skipped_count":photos.len()-added.len(),"entries":added}),
     ))
 }
+/// Save the whole list. Photos that stay keep their entry IDs, so frames keep
+/// their place. The caller's transaction makes it all or nothing.
+fn replace(db: &Connection, p: i64, photos: &[i64]) -> Result<()> {
+    let mut old = rows(
+        db,
+        "SELECT e.id,e.photo_id FROM playlist_entry e JOIN pfa_stills s ON s.id=e.photo_id WHERE e.playlist_id=? ORDER BY e.\"order\",e.id",
+        [p],
+    )?;
+    let first = old.first().map(|e| e["id"].clone());
+    let mut head = None;
+    for (order, photo) in photos.iter().enumerate() {
+        let entry = if let Some(i) = old.iter().position(|e| e["photo_id"] == *photo) {
+            let entry = id(&old.remove(i)["id"])?;
+            db.execute(
+                "UPDATE playlist_entry SET \"order\"=? WHERE id=?",
+                params![order as i64, entry],
+            )?;
+            entry
+        } else {
+            one(db, "SELECT id FROM pfa_stills WHERE id=?", [photo])?;
+            db.execute("INSERT INTO playlist_entry(playlist_id,photo_id,\"order\",date_added) VALUES(?,?,?,datetime('now'))",params![p,photo,order as i64])?;
+            db.last_insert_rowid()
+        };
+        head.get_or_insert(entry);
+    }
+    let removed = old.iter().any(|e| Some(&e["id"]) == first.as_ref());
+    for entry in old {
+        db.execute("DELETE FROM playlist_entry WHERE id=?", [id(&entry["id"])?])?;
+    }
+    invalidate(db, p)?;
+    // The editor labels the top photo NEXT, so moving one there queues it.
+    if let Some(head) = head
+        && !removed
+        && first != Some(json!(head))
+    {
+        db.execute("INSERT INTO pfa_settings(frame_id,pending) SELECT id,?2 FROM photo_frame WHERE playlist_id=?1 ON CONFLICT(frame_id) DO UPDATE SET pending=excluded.pending",params![p,head])?;
+    }
+    Ok(())
+}
 pub fn queue(db: &Connection, frame: &str, photo: i64) -> Result<()> {
     let p = ensure(db, frame)?;
     let _ = add(db, p, &[photo], true, false)?;
@@ -199,6 +238,11 @@ pub fn handle(db: &Connection, m: &str, path: &[&str], d: &Value) -> Result<Resp
                 .map(id)
                 .collect::<Result<Vec<_>>>()?;
             add(db, p, &photos, d["position"] == "start", false)?
+        }
+        ("PUT", ["entries"]) => {
+            let photos = d["photo_ids"].as_array().ok_or(INVALID)?;
+            replace(db, p, &photos.iter().map(id).collect::<Result<Vec<_>>>()?)?;
+            success()
         }
         ("DELETE", ["entries"]) => {
             clear(db, p)?;

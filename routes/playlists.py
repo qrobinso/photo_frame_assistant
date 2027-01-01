@@ -258,6 +258,30 @@ def add_to_custom_playlist(playlist_id):
         return jsonify({'error': str(e)}), 500
 
 
+@playlists_bp.route('/api/custom-playlists/<int:playlist_id>/entries', methods=['PUT'])
+def replace_playlist_entries(playlist_id):
+    """Save the whole list in one transaction."""
+    from model import db, Photo, Playlist, PlaylistEntry
+
+    playlist = Playlist.query.get_or_404(playlist_id)
+    photo_ids = (request.get_json(silent=True) or {}).get('photo_ids')
+    if not isinstance(photo_ids, list):
+        return jsonify({'error': 'photo_ids must be a list'}), 400
+
+    try:
+        if Photo.query.filter(Photo.id.in_(photo_ids)).count() != len(set(photo_ids)):
+            return jsonify({'error': 'Photo not found'}), 404
+        PlaylistEntry.query.filter_by(playlist_id=playlist_id).delete()
+        for order, photo_id in enumerate(photo_ids):
+            db.session.add(PlaylistEntry(playlist_id=playlist_id, photo_id=photo_id, order=order))
+        playlist.updated_at = datetime.utcnow()
+        db.session.commit()
+        return jsonify({'success': True})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+
 @playlists_bp.route('/api/custom-playlists/<int:playlist_id>/entries', methods=['DELETE'])
 def clear_playlist_entries(playlist_id):
     """Clear all entries from a playlist."""

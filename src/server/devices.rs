@@ -119,6 +119,14 @@ fn snap(base: f64, minute: f64) -> f64 {
     if wait < step / 10. { wait + step } else { wait }
 }
 
+// How early a board's clock wakes it, as a share of the planned sleep. None for
+// anything but a timed wake, such as a reset, a retry or a long outage.
+fn pace(planned: i64, early: i64, old: Option<f64>) -> Option<f64> {
+    let limit = planned / 10;
+    (planned > 0 && early <= limit && -early <= limit.max(120))
+        .then(|| (early as f64 / planned as f64).max(old.unwrap_or(0.) * 0.8))
+}
+
 // Hours are UTC. Check the present and the next normal wake, including a
 // window that crosses midnight. A wake already at the end is allowed.
 fn interval(base: f64, start: Option<i32>, end: Option<i32>, minute: f64) -> (f64, &'static str) {
@@ -186,6 +194,15 @@ pub fn settings(db: &mut Connection, id: &str) -> Result<Response, DeliveryError
     fields["playlist_count"] = json!(n);
     fields["has_photos"] = json!(n > 0);
     fields["show_welcome"] = json!(n == 0);
+    // Compare with the previous plan before replacing it.
+    let drift = tx.query_row("SELECT unixepoch(next_wake_time)-unixepoch(last_wake_time),unixepoch(next_wake_time)-?2/1000,w.drift
+        FROM photo_frame f LEFT JOIN pfa_wake w ON w.frame_id=f.id WHERE f.id=?1", params![id,now], |r| {
+        let (planned,early): (Option<i64>,Option<i64>) = (r.get(0)?,r.get(1)?);
+        Ok(pace(planned.unwrap_or(0),early.unwrap_or(0),r.get(2)?))
+    })?;
+    if let Some(drift) = drift {
+        tx.execute("INSERT INTO pfa_wake VALUES(?1,?2) ON CONFLICT(frame_id) DO UPDATE SET drift=excluded.drift", params![id, drift])?;
+    }
     tx.execute(
         "UPDATE photo_frame SET last_wake_time=datetime(?1/1000,'unixepoch'),
         next_wake_time=datetime(?1/1000+60*?2,'unixepoch') WHERE id=?3",
@@ -197,7 +214,21 @@ pub fn settings(db: &mut Connection, id: &str) -> Result<Response, DeliveryError
 
 #[cfg(test)]
 mod tests {
-    use super::{interval, snap};
+    use super::{interval, pace, snap};
+    #[test]
+    fn only_timed_wakes_teach_the_clock_error() {
+        // Planned 1,800 s, arrived 36 s early.
+        assert_eq!(pace(1800, 36, None), Some(0.02));
+        // Late is safe. A single late wake does not erase an early one.
+        assert_eq!(pace(1800, -60, None), Some(0.));
+        assert_eq!(pace(300, -45, None), Some(0.));
+        assert_eq!(pace(1000, 0, Some(0.5)), Some(0.4));
+        // A reset button, a retry in the same wake or a long outage.
+        assert_eq!(pace(1800, 1700, None), None);
+        assert_eq!(pace(1800, 900, Some(0.02)), None);
+        assert_eq!(pace(1800, -7200, None), None);
+        assert_eq!(pace(0, 0, None), None);
+    }
     #[test]
     fn snapping_lands_on_the_hour_without_a_double_wake() {
         assert_eq!(snap(60., 19. * 60. + 7.), 53.);

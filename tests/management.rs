@@ -159,6 +159,63 @@ fn manage_library_and_playlist() {
     );
 }
 #[test]
+fn saving_a_playlist_keeps_entries_and_is_all_or_nothing() {
+    let Server(_, ref dir, ref u) = start();
+    let c = Client::new();
+    let db = rusqlite::Connection::open(dir.path().join("test.db")).unwrap();
+    db.execute_batch("INSERT INTO playlist(id,name) VALUES(5,'Wall');
+        INSERT INTO photo(id,filename) VALUES(1,'a.jpg'),(2,'b.jpg'),(3,'c.jpg');
+        INSERT INTO photo(id,filename,media_type) VALUES(4,'old.mp4','video');
+        INSERT INTO playlist_entry(id,playlist_id,photo_id,\"order\") VALUES(11,5,1,0),(12,5,2,1),(13,5,1,2),(14,5,4,3);
+        INSERT INTO photo_frame(id,name,playlist_id) VALUES('hall','Hall',5);
+        INSERT INTO pfa_settings(frame_id) VALUES('hall');").unwrap();
+    let save = |photos: Value| {
+        c.put(format!("{u}/api/custom-playlists/5/entries"))
+            .json(&json!({"photo_ids":photos}))
+            .send()
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    let list = || {
+        db.prepare("SELECT id FROM playlist_entry WHERE playlist_id=5 AND photo_id<4 ORDER BY \"order\",id")
+            .unwrap()
+            .query_map([], |r| r.get::<_, i64>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    };
+    let pending = || {
+        db.query_row("SELECT pending FROM pfa_settings", [], |r| {
+            r.get::<_, Option<i64>>(0)
+        })
+        .unwrap()
+    };
+    // Reordering and duplicates keep their entries. The head did not move.
+    assert_eq!(save(json!([1, 1, 2])), 200);
+    assert_eq!((list(), pending()), (vec![11, 13, 12], None));
+    // A bad photo or a malformed list changes nothing.
+    assert_ne!(save(json!([2, 999])), 200);
+    assert_eq!(save(json!("all")), 400);
+    assert_eq!(list(), [11, 13, 12]);
+    // A photo moved to the top is shown next.
+    assert_eq!(save(json!([2, 1, 1])), 200);
+    assert_eq!((list(), pending()), (vec![12, 11, 13], Some(12)));
+    // Removing the top photo does not send frames back to the start.
+    assert_eq!(save(json!([1, 1])), 200);
+    assert_eq!((list(), pending()), (vec![11, 13], None));
+    assert_eq!(save(json!([1, 1, 3])), 200);
+    assert_eq!(list()[..2], [11, 13]);
+    assert_eq!(save(json!([])), 200);
+    assert!(list().is_empty());
+    let videos: i64 = db
+        .query_row("SELECT count(*) FROM playlist_entry WHERE id=14", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(videos, 1);
+}
+#[test]
 fn plugin_lifecycle() {
     let Server(_, ref dir, ref u) = start();
     let c = Client::new();
