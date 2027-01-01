@@ -71,23 +71,50 @@ fn assets(value: &Value) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn immich(run: &Run) -> Result<Snapshot, String> {
-    let key = run.field("api_key");
-    let server = run.field("server_url").trim_end_matches('/');
-    let server = if server.contains("://") {
-        server.to_string()
+fn immich_server(input: &str) -> Result<String, String> {
+    const INVALID: &str = "Invalid Immich server URL";
+    // URL parsing accepts empty ports, extra slashes and backslashes. Check
+    // the supplied authority before any such normalization can change hosts.
+    let (scheme, rest) = input.split_once("://").unzip();
+    let authority = rest.unwrap_or(input).split('/').next().unwrap_or_default();
+    if authority.is_empty()
+        || authority.ends_with(':')
+        || authority.contains('@')
+        || input.contains('\\')
+        || input.chars().any(char::is_control)
+    {
+        return Err(INVALID.into());
+    }
+    let url = if let Some(scheme) = scheme {
+        if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+            return Err(INVALID.into());
+        }
+        Url::parse(input)
     } else {
-        format!("http://{server}")
-    };
-    let url = Url::parse(&server).map_err(|_| "Invalid Immich server URL")?;
-    if !matches!(url.scheme(), "https" | "http")
+        // Keep support for a bare hostname or IP with an optional port.
+        let name = authority
+            .split_once(':')
+            .map_or(authority, |(name, _)| name);
+        if name.eq_ignore_ascii_case("https") || name.eq_ignore_ascii_case("http") {
+            return Err(INVALID.into());
+        }
+        Url::parse(&format!("http://{input}"))
+    }
+    .map_err(|_| INVALID)?;
+    if !url.has_host()
         || url.query().is_some()
         || url.fragment().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err("Invalid Immich server URL".into());
+        return Err(INVALID.into());
     }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+pub(super) fn immich(run: &Run) -> Result<Snapshot, String> {
+    let key = run.field("api_key");
+    let server = immich_server(run.field("server_url"))?;
     let get = |path: &str| {
         run.http
             .client
@@ -115,7 +142,7 @@ pub(super) fn immich(run: &Run) -> Result<Snapshot, String> {
                     .json(&json!({"personIds":[source],"size":50,"page":1,"order":"desc"})),
             )?,
         ),
-        _ => {
+        "random" => {
             let data = run.http.json(get("albums"))?;
             let mut albums: Vec<_> = list(&data)
                 .iter()
@@ -132,6 +159,7 @@ pub(super) fn immich(run: &Run) -> Result<Snapshot, String> {
             }
             found
         }
+        _ => return Err("Invalid Immich photo source".into()),
     };
     let id = candidates
         .choose(&mut rand::rng())

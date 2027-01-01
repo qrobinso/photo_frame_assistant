@@ -412,3 +412,78 @@ fn stale_revision_is_rejected_before_rendering() {
     snapshot.revision = 0;
     assert!(snapshot.render(false).is_err());
 }
+
+#[test]
+fn immich_rejects_malformed_sources_before_fetch() {
+    for source in [
+        json!("all"),
+        json!(""),
+        json!("  "),
+        json!(null),
+        json!(false),
+    ] {
+        let cfg =
+            json!({"server_url":"frame.invalid","source_type":source,"api_key":"test-private"});
+        assert!(
+            collect("immich", &cfg, instant(), &|_, _| panic!(
+                "unexpected request"
+            ))
+            .is_err()
+        );
+    }
+    let cfg = json!({"server_url":"https://frame.invalid/photos///","source_type":" album ","source_id":"chosen","api_key":"test-private"});
+    let snap = collect(
+        "immich",
+        &cfg,
+        instant(),
+        &|req, _| match req.url().as_str() {
+            "https://frame.invalid/photos/api/albums/chosen" => {
+                response(json!({"assets":[{"id":"selected"}]}))
+            }
+            "https://frame.invalid/photos/api/assets/selected/original" => fixture(),
+            _ => panic!("Request outside the chosen album"),
+        },
+    )
+    .unwrap();
+    assert!(!snap.asset.is_empty());
+    let cfg = json!({"server_url":"frame.invalid:2283/","api_key":"test-private"});
+    let called = Cell::new(false);
+    assert!(
+        collect("immich", &cfg, instant(), &|req, _| {
+            assert_eq!(req.url().as_str(), "http://frame.invalid:2283/api/albums");
+            called.set(true);
+            response(json!([]))
+        })
+        .is_err()
+    );
+    assert!(called.get());
+}
+
+#[test]
+fn immich_rejects_malformed_servers_before_attaching_credentials() {
+    for server in [
+        "http://",
+        "https://",
+        "https:/frame.invalid",
+        "http:/frame.invalid",
+        "https:///frame.invalid",
+        "https//frame.invalid",
+        "http:frame.invalid",
+        "https:",
+        "http:",
+        "frame.invalid:/photos",
+        "https://frame.invalid:/photos",
+        "ftp://frame.invalid",
+        "//frame.invalid",
+        "https://user@frame.invalid",
+        "http://frame.invalid?x=y",
+        "https:\\frame.invalid",
+        "http://frame.invalid#fragment",
+    ] {
+        let cfg = json!({"server_url":server,"api_key":"test-private"});
+        let result = collect("immich", &cfg, instant(), &|_, _| {
+            panic!("Unexpected request for {server}")
+        });
+        assert!(result.is_err(), "{server}");
+    }
+}

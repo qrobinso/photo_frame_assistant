@@ -1,5 +1,6 @@
 //! Blocking provider transport. Never propagate a request URL, response body,
 //! or reqwest error into the run history. Some providers require query keys.
+use chrono::{DateTime, NaiveDateTime, Utc};
 use reqwest::blocking::{Client, Request, RequestBuilder};
 use serde_json::Value;
 use std::{io::Read, sync::LazyLock, time::Duration};
@@ -29,6 +30,23 @@ pub(super) enum Error {
 }
 pub(super) type Transport<'a> = dyn Fn(Request, usize) -> Result<Vec<u8>, Error> + 'a;
 
+fn retry_after(value: Option<&str>, now: DateTime<Utc>) -> u64 {
+    let value = value.unwrap_or_default().trim();
+    if value.bytes().all(|c| c.is_ascii_digit()) {
+        return value.parse().unwrap_or(60);
+    }
+    // IMF-fixdate plus the two obsolete HTTP-date representations.
+    [
+        "%a, %d %b %Y %H:%M:%S GMT",
+        "%A, %d-%b-%y %H:%M:%S GMT",
+        "%a %b %e %H:%M:%S %Y",
+    ]
+    .into_iter()
+    .find_map(|format| NaiveDateTime::parse_from_str(value, format).ok())
+    .map(|deadline| (deadline.and_utc().timestamp() - now.timestamp()).max(0) as u64)
+    .unwrap_or(60)
+}
+
 pub(super) fn send(request: Request, limit: usize) -> Result<Vec<u8>, Error> {
     let response = CLIENT
         .as_ref()
@@ -36,13 +54,11 @@ pub(super) fn send(request: Request, limit: usize) -> Result<Vec<u8>, Error> {
         .execute(request)
         .map_err(|_| Error::Request)?;
     if response.status().as_u16() == 429 {
-        let delay = response
+        let value = response
             .headers()
             .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(60);
-        return Err(Error::RateLimited(delay));
+            .and_then(|v| v.to_str().ok());
+        return Err(Error::RateLimited(retry_after(value, Utc::now())));
     }
     if !response.status().is_success() {
         return Err(Error::Status(response.status().as_u16()));
@@ -59,6 +75,23 @@ pub(super) fn send(request: Request, limit: usize) -> Result<Vec<u8>, Error> {
         return Err(Error::Size);
     }
     Ok(bytes)
+}
+
+#[test]
+fn retry_after_accepts_seconds_and_http_dates() {
+    let now = "2024-02-29T12:00:00.500Z".parse().unwrap();
+    for (value, seconds) in [
+        (Some(" 35 "), 35),
+        (Some("Thu, 29 Feb 2024 12:02:30 GMT"), 150),
+        (Some("Thursday, 29-Feb-24 12:02:30 GMT"), 150),
+        (Some("Thu Feb 29 12:02:30 2024"), 150),
+        (Some("Thu, 29 Feb 2024 11:00:00 GMT"), 0),
+        (Some("-12"), 60),
+        (Some("bad date"), 60),
+        (None, 60),
+    ] {
+        assert_eq!(retry_after(value, now), seconds);
+    }
 }
 
 pub(super) struct Http<'a> {

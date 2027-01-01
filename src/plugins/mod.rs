@@ -124,6 +124,19 @@ fn normalize(plugin: &Plugin, config: &Value) -> Result<Value, String> {
         .expect("Missing plugin schema")
     {
         let v = &config[key];
+        // Default to all albums only when the source was omitted. A typo in
+        // an explicit restriction must never expand the photo selection.
+        if plugin.id == "immich" && key == "source_type" && config.get(key).is_some() {
+            let source = text(v);
+            if !list(&field["options"])
+                .iter()
+                .any(|option| option == source)
+            {
+                return Err("Invalid Immich photo source".into());
+            }
+            cfg[key] = source.into();
+            continue;
+        }
         let blank = v.as_str().is_some_and(|s| s.trim().is_empty());
         if blank && field["required"] == true {
             return Err(format!("{key} is required"));
