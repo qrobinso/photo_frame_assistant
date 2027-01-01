@@ -1,7 +1,0 @@
-{
-    "enabled": false,
-    "broker": "your-mqtt-broker-ip",
-    "port": 1883,
-    "username": "",
-    "password": ""
-}

@@ -5,7 +5,7 @@
             <i class="bi bi-grip-vertical"></i>
         </span>
         <div class="frame-title" contenteditable="true" spellcheck="false" data-frame-id="{{ frame.id }}" data-original-name="{{ frame.name or frame.id }}">{{ frame.name or frame.id }}</div>
-        {% set status = frame.get_status(now) %}
+        {% set status = frame.status %}
         {% if status[0] == 2 %}
         <span class="frame-status-badge online"><span class="dot"></span> Online</span>
         {% elif status[0] == 1 %}
@@ -21,7 +21,7 @@
             <div class="preview-frame">
                 <div class="preview-mat">
                     {% if frame.current_photo_id %}
-                        {% set current_photo = Photo.query.get(frame.current_photo_id) %}
+                        {% set current_photo = frame.current_photo %}
                         {% if current_photo %}
                             {% if current_photo.media_type == 'video' %}
                             <video class="preview-image current-photo clickable-preview"
@@ -54,7 +54,7 @@
                     {% if frame.shuffle_enabled %}
                         <div class="preview-placeholder"><i class="bi bi-shuffle"></i></div>
                     {% else %}
-                        {% set next_photo = get_next_photo(frame.id) %}
+                        {% set next_photo = frame.next_photo %}
                         {% if next_photo %}
                             {% if next_photo.media_type == 'video' %}
                             <video class="preview-image next-photo clickable-preview"
@@ -127,7 +127,7 @@
     <div class="frame-actions">
         <label class="btn btn-success btn-sm frame-upload-btn">
             <i class="bi bi-plus-lg"></i><span class="btn-text-full"> Add Photo</span><span class="btn-text-short"> Photo</span>
-            <input type="file" class="frame-upload-input" data-playlist-id="{{ frame.playlist_id }}" accept="image/*,video/*,.heic,.heif" multiple style="display: none;">
+            <input type="file" class="frame-upload-input" data-playlist-id="{{ frame.playlist_id }}" accept="image/*,.heic,.heif" multiple style="display: none;">
         </label>
         <a href="{{ url_for('frames.edit_playlist', frame_id=frame.id) }}" class="btn btn-primary btn-sm">
             <i class="bi bi-collection-play"></i><span class="btn-text-full"> Playlist</span><span class="btn-text-short"> List</span>

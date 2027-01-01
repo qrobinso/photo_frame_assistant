@@ -68,17 +68,10 @@
             </div>
         </div>
 
+        {% if palettes and frame.type != 'virtual' %}{% include 'partials/settings/frame_panel.html' %}{% endif %}
+
         <div class="form-group" style="margin-top: 1.5rem;">
-            <label for="colorMap" class="form-label">
-                Color Palette
-                <span class="badge bg-secondary" id="colorCount">{{ frame.color_map|length if frame.color_map else 0 }} colors</span>
-            </label>
-            <textarea class="form-control" id="colorMap" name="color_map" rows="3"
-                      placeholder="Enter hex colors (one per line)&#10;Example: #FF5733&#10;#3498DB"
-                      oninput="updateColorCount()">{% if frame.color_map %}{{ frame.color_map|join('\n') }}{% endif %}</textarea>
-            <div class="form-text">Custom color palette for e-ink displays. Leave empty for automatic.</div>
-            <div class="color-map-preview" id="colorPreview"></div>
-        </div>
+            </div>
 
         <div class="preview-section">
             <button type="button" class="btn btn-outline-primary preview-btn" onclick="previewFrameSettings()">

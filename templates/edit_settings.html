@@ -608,7 +608,7 @@
             </div>
         </div>
         <div class="header-actions">
-            {% set status = frame.get_status(now) if frame.get_status else [0, 'offline'] %}
+            {% set status = frame.status if frame.status else [0, 'offline'] %}
             {% if status[0] == 2 %}
             <span class="frame-status-badge online"><span class="dot"></span> Online</span>
             {% elif status[0] == 1 %}
@@ -632,7 +632,7 @@
         {% if frame.last_wake_time %}
         <div class="stat-pill">
             <i class="bi bi-eye"></i>
-            Last seen <strong>{{ ((now - frame.last_wake_time).total_seconds() / 60)|round|int }}m</strong> ago
+            Last seen <strong>{{ ((frame.age * 60) / 60)|round|int }}m</strong> ago
         </div>
         {% endif %}
     </div>
@@ -654,7 +654,7 @@
                         <select class="form-select" id="playlist_id" name="playlist_id">
                             {% for playlist in playlists %}
                             <option value="{{ playlist.id }}" {% if frame.playlist_id == playlist.id %}selected{% endif %}>
-                                {{ playlist.name }} ({{ playlist.entries.count() }} photos)
+                                {{ playlist.name }} ({{ playlist.photo_count }} photos)
                             </option>
                             {% endfor %}
                         </select>
@@ -703,8 +703,8 @@
                                 <div class="info-label">Last Wake</div>
                                 <div class="info-value">
                                     {% if frame.last_wake_time %}
-                                        {{ frame.last_wake_time.strftime('%H:%M:%S') }}
-                                        <small class="text-muted">({{ ((now - frame.last_wake_time).total_seconds() / 60)|round|int }}m ago)</small>
+                                        {{ frame.last_wake_time[11:19] }}
+                                        <small class="text-muted">({{ ((frame.age * 60) / 60)|round|int }}m ago)</small>
                                     {% else %}
                                         Never
                                     {% endif %}
@@ -719,8 +719,8 @@
                                 <div class="info-label">Next Wake</div>
                                 <div class="info-value">
                                     {% if frame.next_wake_time %}
-                                        {{ frame.next_wake_time.strftime('%H:%M:%S') }}
-                                        <small class="text-muted">(in {{ ((frame.next_wake_time - now).total_seconds() / 60)|round|int }}m)</small>
+                                        {{ frame.next_wake_time[11:19] }}
+                                        <small class="text-muted">(in {{ ((frame.due * 60) / 60)|round|int }}m)</small>
                                     {% else %}
                                         Not scheduled
                                     {% endif %}
@@ -885,8 +885,8 @@ document.addEventListener('DOMContentLoaded', function() {
     importConfirmModal = new bootstrap.Modal(document.getElementById('importConfirmModal'));
     
     // Initialize color preview
-    updateColorCount();
-    updateColorPreview();
+    
+    
     
     // Deep sleep toggle
     document.getElementById('deepSleepEnabled').addEventListener('change', function() {
@@ -931,40 +931,8 @@ function updateSnapToHourVisibility() {
 }
 
 // Color map functions
-function updateColorCount() {
-    const colorMap = document.getElementById('colorMap').value;
-    const colors = colorMap.split('\n').filter(line => line.trim() !== '');
-    document.getElementById('colorCount').textContent = colors.length + ' colors';
-    updateColorPreview();
-}
-
-function updateColorPreview() {
-    const colorMap = document.getElementById('colorMap').value;
-    const colors = colorMap.split('\n').filter(line => line.trim() !== '');
-    const preview = document.getElementById('colorPreview');
-    
-    if (colors.length === 0) {
-        preview.innerHTML = '<span class="text-muted small">No colors defined</span>';
-        return;
-    }
-    
-    preview.innerHTML = colors.map(color => {
-        const trimmed = color.trim();
-        if (/^#[0-9A-Fa-f]{6}$/.test(trimmed)) {
-            return `<div class="color-swatch" style="background-color: ${trimmed};" title="${trimmed}"></div>`;
-        }
-        return '';
-    }).join('');
-}
-
-// Preview
 function previewFrameSettings() {
-    const params = new URLSearchParams({
-        contrast_factor: document.getElementById('contrastFactor').value,
-        saturation: document.getElementById('saturation').value,
-        blue_adjustment: document.getElementById('blueAdjustment').value,
-        padding: document.getElementById('padding').value,
-    });
+    const params = new URLSearchParams(new FormData(document.getElementById('settingsForm')));
     window.open(`/frames/{{ frame.id }}/preview?${params}`, '_blank');
 }
 

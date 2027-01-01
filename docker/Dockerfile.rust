@@ -1,0 +1,24 @@
+# syntax=docker/dockerfile:1
+FROM rust:trixie AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libheif-dev && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY Cargo.lock Cargo.toml ./
+COPY src src
+COPY templates templates
+COPY static static
+RUN cargo build --locked --release --all-features --bin pfa && strip target/release/pfa
+
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata libheif1 libheif-plugin-libde265 libheif-plugin-dav1d curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 pfa && useradd --no-create-home --uid 10001 --gid 10001 pfa \
+    && install -d -o pfa -g pfa /data /data/config /data/uploads /data/logs /data/cache
+WORKDIR /app
+COPY --from=builder /build/target/release/pfa /usr/local/bin/pfa
+COPY static/images/favicon.png static/images/logo.png static/images/shuffle.png static/images/placeholder-portrait.png static/images/frame-blank.jpg ./static/images/
+USER 10001:10001
+ENV DB_PATH=/data/app.db UPLOAD_PATH=/data/uploads CONFIG_PATH=/data/config LOG_PATH=/data/logs PFA_CACHE_PATH=/data/cache TZ=UTC
+EXPOSE 5000
+HEALTHCHECK --interval=30s --timeout=5s CMD ["curl","-fsS","http://127.0.0.1:5000/health/ready"]
+ENTRYPOINT ["pfa"]
+CMD ["serve","--listen","0.0.0.0","--port","5000"]

@@ -1,0 +1,43 @@
+<!-- E-paper panel: measured inks, dithering and tone -->
+<input type="hidden" name="render_options" value="1">
+<div class="form-group" style="margin-top: 1.5rem;">
+    <label for="palette" class="form-label">Panel Colors</label>
+    <select class="form-select" id="palette" name="palette">
+        <option value="">Standard (pure colors)</option>
+        {% for p in palettes %}
+        <option value="{{ p.id }}"{% if render.palette == p.id %} selected{% endif %}>{{ p.label }}</option>
+        {% endfor %}
+        {% if render.palette and render.palette not in palettes|map(attribute='id')|list %}
+        <option value="{{ render.palette }}" selected>Custom</option>
+        {% endif %}
+    </select>
+    <div class="form-text">E-paper only. Matches photos to ink colors measured on real panels. Try each one on your frame and keep the best.</div>
+</div>
+
+<details style="margin-top: 1rem;">
+    <summary>Advanced e-paper options</summary>
+    <div class="form-group" style="margin-top: 1rem;">
+        <label for="dither" class="form-label">Dithering</label>
+        <select class="form-select" id="dither" name="dither">
+            {% for value, label in [('floyd_steinberg', 'Floyd-Steinberg (default)'), ('atkinson', 'Atkinson (more contrast)'), ('jarvis', 'Jarvis (smoother)'), ('stucki', 'Stucki (smooth and sharp)'), ('bayer', 'Ordered pattern'), ('nearest', 'None')] %}
+            <option value="{{ value }}"{% if render.dither == value %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    {% for key, label, low, value in [('strength', 'Dither Strength', 0, render.strength), ('exposure', 'Exposure', -100, render.exposure), ('s_curve', 'Midtone Contrast', -100, render.s_curve)] %}
+    <div class="slider-group">
+        <div class="slider-header">
+            <label class="slider-label" for="{{ key }}">{{ label }}</label>
+            <span class="slider-value" id="{{ key }}Value">{{ value }}</span>
+        </div>
+        <input type="range" class="form-range" id="{{ key }}" name="{{ key }}" value="{{ value }}" step="5" min="{{ low }}" max="100"
+               oninput="updateSliderValue('{{ key }}Value', this.value)">
+    </div>
+    {% endfor %}
+    {% for key, label, value in [('solid', 'Keep solid colors clean', render.solid), ('line_art', 'Keep text and lines sharp', render.line_art), ('serpentine', 'Alternate dither direction to reduce streaks', render.serpentine), ('lab', 'Match colors by eye rather than RGB', render.lab)] %}
+    <div class="form-check form-switch">
+        <input class="form-check-input" type="checkbox" role="switch" id="{{ key }}" name="{{ key }}"{% if value %} checked{% endif %}>
+        <label class="form-check-label" for="{{ key }}">{{ label }}</label>
+    </div>
+    {% endfor %}
+</details>

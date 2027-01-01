@@ -28,6 +28,10 @@ db_backups/
 .env.*.local
 *.env
 
+# Rust
+/.pfa-tools/
+/target/
+
 # Python
 __pycache__/
 *.py[cod]

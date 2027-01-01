@@ -518,7 +518,7 @@
                 <div class="frame-item">
                     <div class="frame-item-header">
                         <span class="frame-item-name">{{ frame.name or 'Frame ' ~ frame.id }}</span>
-                        {% set status = frame.get_status(now) %}
+                        {% set status = frame.status %}
                         {% if status[0] == 2 %}
                         <span class="frame-status-badge online"><span class="dot"></span> Online</span>
                         {% elif status[0] == 1 %}
@@ -551,11 +551,11 @@
                         {% endif %}
                         <span class="frame-meta-item">
                             <i class="bi bi-clock"></i> 
-                            Last: {% if frame.last_wake_time %}{{ frame.last_wake_time.strftime('%H:%M') }}{% else %}Never{% endif %}
+                            Last: {% if frame.last_wake_time %}{{ frame.last_wake_time[11:16] }}{% else %}Never{% endif %}
                         </span>
                         <span class="frame-meta-item">
                             <i class="bi bi-clock-history"></i> 
-                            Next: {% if frame.next_wake_time %}{{ frame.next_wake_time.strftime('%H:%M') }}{% else %}Unknown{% endif %}
+                            Next: {% if frame.next_wake_time %}{{ frame.next_wake_time[11:16] }}{% else %}Unknown{% endif %}
                         </span>
                     </div>
                 </div>
@@ -698,7 +698,7 @@
                             <span class="info-row-value">{{ version }}</span>
                         </div>
                         <div class="info-row">
-                            <span class="info-row-label">Python Version</span>
+                            <span class="info-row-label">PFA Version</span>
                             <span class="info-row-value">{{ system.python_version }}</span>
                         </div>
                         <div class="info-row">

@@ -717,7 +717,7 @@
             <div class="btn-group upload-split-btn">
                 <label class="upload-main">
                     <i class="bi bi-upload"></i> Upload
-                    <input type="file" id="photoInput" accept="image/*,video/*,.heic,.heif" multiple style="display: none;">
+                    <input type="file" id="photoInput" accept="image/*,.heic,.heif" multiple style="display: none;">
                 </label>
                 <button class="upload-dropdown dropdown-toggle dropdown-toggle-split" type="button" data-bs-toggle="dropdown" aria-expanded="false">
                     <i class="bi bi-chevron-down"></i>
@@ -742,7 +742,7 @@
                         {% endif %}
                         <div class="upload-playlist-info">
                             <div class="upload-playlist-name">{{ item.playlist.name }}</div>
-                            <div class="upload-playlist-meta">{{ item.playlist.entries.count() }} photos</div>
+                            <div class="upload-playlist-meta">{{ item.playlist.photo_count }} photos</div>
                         </div>
                         <div class="upload-playlist-check"><i class="bi bi-check"></i></div>
                     </div>
@@ -761,7 +761,7 @@
                             <div class="upload-playlist-name" style="color: #0d6efd;">Upload to selected playlist</div>
                             <div class="upload-playlist-meta">Select a playlist above first</div>
                         </div>
-                        <input type="file" id="playlistUploadInput" accept="image/*,video/*,.heic,.heif" multiple style="display: none;" disabled>
+                        <input type="file" id="playlistUploadInput" accept="image/*,.heic,.heif" multiple style="display: none;" disabled>
                     </label>
                 </div>
             </div>
@@ -805,7 +805,7 @@
                         <div class="playlist-details">
                             <div class="playlist-name">{{ item.playlist.name }}</div>
                             <div class="playlist-meta">
-                                {{ item.playlist.entries.count() }} photos
+                                {{ item.playlist.photo_count }} photos
                             </div>
                             {% if item.playlist.frames %}
                             <div class="playlist-frames">

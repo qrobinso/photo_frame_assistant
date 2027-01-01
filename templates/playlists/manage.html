@@ -213,7 +213,7 @@
             <div class="playlist-card">
                 <a href="{{ url_for('playlists.edit_custom_playlist', playlist_id=playlist.id) }}" class="playlist-photos-link">
                     <div class="playlist-photos">
-                        {% set entries = playlist.entries.limit(3).all() %}
+                        {% set entries = playlist.entries[:3] %}
                         {% for entry in entries %}
                             <div class="playlist-photo">
                                 {% if entry.photo and entry.photo.thumbnail %}
@@ -233,17 +233,17 @@
                                 </div>
                             </div>
                         {% endfor %}
-                        {% if playlist.entries.count() > 3 %}
-                            <div class="playlist-more">+{{ playlist.entries.count() - 3 }}</div>
+                        {% if playlist.photo_count > 3 %}
+                            <div class="playlist-more">+{{ playlist.photo_count - 3 }}</div>
                         {% endif %}
                     </div>
                 </a>
                 <div class="playlist-info">
                     <a href="{{ url_for('playlists.edit_custom_playlist', playlist_id=playlist.id) }}" class="playlist-name-link">{{ playlist.name }}</a>
                     <div class="playlist-meta">
-                        <span><i class="bi bi-images"></i> {{ playlist.entries.count() }} photos</span>
+                        <span><i class="bi bi-images"></i> {{ playlist.photo_count }} photos</span>
                         <span><i class="bi bi-display"></i> {{ playlist.frames|length }} frame{{ 's' if playlist.frames|length != 1 else '' }}</span>
-                        <span><i class="bi bi-calendar3"></i> {{ playlist.created_at.strftime('%b %d, %Y') }}</span>
+                        <span><i class="bi bi-calendar3"></i> {{ playlist.created_at[:10] }}</span>
                     </div>
                     {% if playlist.frames %}
                     <div class="playlist-frames mb-2">

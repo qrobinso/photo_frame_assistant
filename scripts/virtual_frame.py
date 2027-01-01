@@ -2,7 +2,7 @@
 """
 Virtual photo frame — simulates a physical frame device against the server.
 
-Exercises the frame-facing hardware API in routes/frame_client.py:
+Exercises the frame-facing hardware API in src/server/:
 
   1. Discovery   — browse Zeroconf for _photoframe._tcp.local. to find the server
                    (or use --server to skip discovery)

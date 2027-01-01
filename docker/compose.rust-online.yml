@@ -1,0 +1,5 @@
+# Explicit production override for Linux hosts on a trusted LAN.
+services:
+  pfa:
+    command: ["serve", "--listen", "0.0.0.0", "--port", "5000", "--online"]
+    restart: unless-stopped
